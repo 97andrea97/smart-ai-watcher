@@ -555,6 +555,17 @@ static size_t schermo_base = 0;     // lunghezza della risposta, prima delle rig
 static uint32_t ms_invio = 0, ms_attesa = 0, ms_scarico = 0, ms_riproduzione = 0, bps_su = 0, bps_giu = 0, cod_giro = 0;
 static rete_statistiche_t rete_inizio_giro;
 static volatile bool ascolto_fermato = false;
+// Perche' la voce si e' fermata (29/11/2026: il registro diceva "voce interrotta" con 0 ms di suono subito dopo lo scarico,
+// e le cause possibili erano due, rotella premuta o codec occupato, con lo stesso testo). Ogni causa ha la sua frase, che va
+// sotto la risposta, nella fascia e al PC (telemetria, origine "audio"), con le letture della rotella fallite fino a li'.
+static const char *volatile motivo_fermata = "";
+static volatile uint32_t letture_rotella_fallite = 0;
+
+static void ferma_ascolto_per(const char *motivo)
+{
+    if (!ascolto_fermato) motivo_fermata = motivo;
+    ascolto_fermato = true;
+}
 
 static void tempi_telemetria(int esito)
 {
@@ -592,7 +603,7 @@ static void rifiuto_voce(const char *motivo)
 // La risposta letta smette con la rotella premuta (che poi registra un messaggio nuovo).
 static bool continua_ascolto(void)
 {
-    if (tasto_giu) { ascolto_fermato = true; return false; }
+    if (tasto_giu) { ferma_ascolto_per("rotella premuta mentre suonava"); return false; }
     return true;
 }
 
@@ -613,10 +624,11 @@ static const char *ascolta_risposta(const char *id, unsigned *secondi)
     uint32_t byte_giu = 0;
     const uint32_t t_scarico = adesso_ms();
     ascolto_fermato = false;
+    motivo_fermata = "";
     *secondi = 0;
     if (!buf || !pezzo || !adpcm) esito = "voce non scaricata: PSRAM piena";
     for (size_t i = 0; i < pezzi && !esito; i++) {
-        if (tasto_giu) { ascolto_fermato = true; break; }
+        if (tasto_giu) { ferma_ascolto_per("rotella premuta durante lo scarico"); break; }
         char riga[48];
         snprintf(riga, sizeof riga, "Scarico la voce: pezzo %u di %u", (unsigned)(i + 1), (unsigned)pezzi);
         fascia(riga);
@@ -684,13 +696,15 @@ static const char *ascolta_risposta(const char *id, unsigned *secondi)
         char riga[48];
         snprintf(riga, sizeof riga, "Suono la risposta (%u s)", *secondi);
         fascia(riga);
-        if (!tasto_giu && xSemaphoreTake(codec_libero, 0) == pdTRUE) {
+        if (tasto_giu) {
+            ferma_ascolto_per("rotella premuta prima di suonare");
+        } else if (xSemaphoreTake(codec_libero, 0) == pdTRUE) {
             const uint32_t t = adesso_ms();
             if (!voce_riproduci(pcm, scritti16, continua_ascolto)) esito = voce_errore()[0] ? voce_errore() : "altoparlante non disponibile";
             ms_riproduzione = adesso_ms() - t;
             xSemaphoreGive(codec_libero);
         } else {
-            ascolto_fermato = true;   // si sta registrando un messaggio nuovo: la voce cede il posto
+            ferma_ascolto_per("codec occupato dal microfono");   // si sta registrando un messaggio nuovo: la voce cede il posto
         }
     }
     if (!esito && !ascolto_fermato && tagliata) esito = "voce tagliata: il resto e' nell'app";
@@ -708,9 +722,13 @@ static void ascolta(bool a_richiesta)
     const size_t base = schermo_base < cap ? schermo_base : strlen(schermo_voce);
     unsigned secondi = 0;
     const char *esito = ascolta_risposta(id_voce, &secondi);
+    char perche[96];
+    snprintf(perche, sizeof perche, "voce interrotta: %s (letture rotella fallite %lu)", motivo_fermata,
+             (unsigned long)letture_rotella_fallite);
     if (esito) snprintf(schermo_voce + base, cap - base, "\n\n(%.150s)", esito);
-    else if (ascolto_fermato) snprintf(schermo_voce + base, cap - base, "\n\n(voce interrotta)");
+    else if (ascolto_fermato) snprintf(schermo_voce + base, cap - base, "\n\n(%s)", perche);
     else snprintf(schermo_voce + base, cap - base, "\n\n(voce suonata, %u s)", secondi);
+    if (!esito && ascolto_fermato) telemetria_errore("audio", perche);
     lvgl_port_lock(0);
     lv_label_set_text(l_testo, schermo_voce);
     lvgl_port_unlock();
@@ -737,7 +755,7 @@ static void ascolta_punto(void)
     const char *esito = ascolta_risposta(id, &secondi);
     char riga[96];
     if (esito) { snprintf(riga, sizeof riga, "Voce non suonata: %.70s", esito); errore("audio", riga); }
-    else if (ascolto_fermato) fascia("Voce interrotta");
+    else if (ascolto_fermato) { snprintf(riga, sizeof riga, "Voce interrotta: %.60s", motivo_fermata); fascia(riga); telemetria_errore("audio", riga); }
     else { snprintf(riga, sizeof riga, "Schermata letta (%u s)", secondi); fascia(riga); }
     rete_veloce(false);
     audio_in_uso = false;
@@ -1012,8 +1030,8 @@ static void parla(void *arg)
 }
 
 // ---- rotella (compito `comandi`) ---------------------------------------------------------------------------
-// Il tasto della rotella si legge dall'espansore (bsp_knob_btn_get_key_value: 0 = premuto, la lettura e' in cache e si
-// aggiorna con l'interruzione dell'espansore) ogni PASSO_TASTO_MS, con tre letture uguali di fila. I giri arrivano dal
+// Il tasto della rotella si legge dall'espansore (rotella_giu, qui sotto: la lettura e' in cache e si aggiorna con
+// l'interruzione dell'espansore) ogni PASSO_TASTO_MS, con tre letture uguali di fila. I giri arrivano dal
 // componente knob attraverso esp_lvgl_port (lvgl_port_encoder_register_event_cb, KNOB_LEFT e KNOB_RIGHT).
 // Tenere premuto NON spegne: il pacchetto della scheda spegne solo con bsp_system_shutdown(), che qui parte solo dal menu
 // (Spegni). bsp_set_btn_long_press_cb non si usa. Il verso dei giri (sinistra o destra) e' DA VERIFICARE sul Watcher.
@@ -1102,6 +1120,24 @@ static void scorri(int32_t passi)
     lvgl_port_unlock();
 }
 
+// Il tasto della rotella letto con l'esito (29/11/2026). bsp_knob_btn_get_key_value (sensecap-watcher.c) chiama
+// bsp_exp_io_get_level, che ignora l'esito di esp_io_expander_get_level: se la lettura I2C dell'espansore fallisce (tre
+// tentativi da 30 ms, esp_io_expander_pca95xx_16bit.c, sullo stesso bus del codec, che bsp_codec_set_fs riconfigura proprio
+// prima di suonare) il livello resta 0, cioe' "premuto". Era la causa probabile di "voce interrotta" con 0 ms di suono subito
+// dopo lo scarico: una pressione fantasma ferma la voce. Qui una lettura fallita non cambia niente (torna lo stato di prima) e
+// si conta (letture_rotella_fallite, nella riga della voce interrotta).
+static bool rotella_giu(bool prima)
+{
+    static esp_io_expander_handle_t espansore = NULL;
+    if (!espansore) espansore = bsp_io_expander_init();   // gia' creato all'avvio: torna quello
+    uint32_t livello = 0;
+    if (!espansore || esp_io_expander_get_level(espansore, BSP_KNOB_BTN, &livello) != ESP_OK) {
+        letture_rotella_fallite++;
+        return prima;
+    }
+    return (livello & BSP_KNOB_BTN) == 0;   // attivo basso, come active_level = 0 del pacchetto della scheda
+}
+
 static void comandi(void *arg)
 {
     (void)arg;
@@ -1112,7 +1148,7 @@ static void comandi(void *arg)
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(PASSO_TASTO_MS));
         const bool prima = tenuto;
-        if (bsp_knob_btn_get_key_value(NULL) == 0) { su = 0; if (giu < TASTO_STABILE) giu++; if (giu >= TASTO_STABILE) tenuto = true; }
+        if (rotella_giu(tenuto)) { su = 0; if (giu < TASTO_STABILE) giu++; if (giu >= TASTO_STABILE) tenuto = true; }
         else { giu = 0; if (su < TASTO_STABILE) su++; if (su >= TASTO_STABILE) tenuto = false; }
         // All'accensione la rotella e' spesso ancora premuta (e' il tasto che accende): conta solo dopo il primo rilascio.
         if (!pronto) { if (!tenuto) pronto = true; else continue; }
