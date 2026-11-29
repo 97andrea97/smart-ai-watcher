@@ -74,6 +74,9 @@ long voce_registra(int16_t *pcm, size_t max_campioni, bool (*continua)(void))
     return ok ? (long)n : -1;
 }
 
+// Pausa (29/11/2026, tasto Pausa, come l'orologio): mentre e' vera si suona silenzio senza avanzare, con l'altoparlante aperto.
+volatile bool voce_in_pausa = false;
+
 bool voce_riproduci(const int16_t *pcm, size_t campioni, bool (*continua)(void))
 {
     errore[0] = 0;
@@ -85,9 +88,16 @@ bool voce_riproduci(const int16_t *pcm, size_t campioni, bool (*continua)(void))
     size_t n = 0;
     bool ok = true;
     while (n < campioni && continua()) {
+        size_t scritti = 0;
+        if (voce_in_pausa) {
+            // Silenzio, non il vecchio contenuto del DMA; la voce riprende da dove era.
+            memset(blocco, 0, sizeof blocco);
+            e = bsp_i2s_write(blocco, sizeof blocco, &scritti, portMAX_DELAY);
+            if (e != ESP_OK) { segna("scrittura altoparlante", e); ok = false; break; }
+            continue;
+        }
         const size_t k = campioni - n < LETTURA_CAMPIONI ? campioni - n : LETTURA_CAMPIONI;
         memcpy(blocco, pcm + n, k * 2);
-        size_t scritti = 0;
         e = bsp_i2s_write(blocco, k * 2, &scritti, portMAX_DELAY);
         if (e != ESP_OK) { segna("scrittura altoparlante", e); ok = false; break; }
         n += k;

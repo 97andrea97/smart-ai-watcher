@@ -64,7 +64,8 @@ bool voce_giro_apri(voce_giro_t *g);
 ponte_esito_t voce_giro_pezzo(voce_giro_t *g, const int16_t *pcm, size_t campioni, bool fine, char *risposta, size_t cap);
 void voce_giro_chiudi(voce_giro_t *g);
 // Fa sentire `pcm` (mono, VOCE_HZ, 16 bit) dall'altoparlante finche' continua() dice true. false se non si apre o non si
-// scrive (il passo in voce_errore()).
+// scrive (il passo in voce_errore()). Con voce_in_pausa vera suona silenzio senza avanzare (tasto Pausa, come l'orologio).
+extern volatile bool voce_in_pausa;
 bool voce_riproduci(const int16_t *pcm, size_t campioni, bool (*continua)(void));
 // Decodifica un pezzo ADPCM di `n` campioni in `pcm`. false se la lunghezza o l'intestazione non tornano.
 bool voce_adpcm_decodifica(const uint8_t *dati, size_t lung, size_t n, int16_t *pcm);
