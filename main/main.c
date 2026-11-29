@@ -65,7 +65,8 @@ static const char *TAG = "smart-ai";
 #define COLORE_BATT_BASSA 0xE06C5A
 #define COLORE_TASTO      0x1E4B5E
 #define COLORE_VOCE       0x1E2A33
-#define TESTO_BLOCCATO    "Bloccato: tieni premuta la rotella\ne di' la frase di sblocco"
+// Lo schermo di blocco dice le due strade (come l'orologio) e mai la frase.
+#define TESTO_BLOCCATO    "Disegna il gesto, o tieni premuta\nla rotella e di' la frase"
 #define TESTO_DA_ABBINARE "Da abbinare: cavo nella presa USB-C sotto,\napp smart-AI > Impostazioni > Orologio"
 // Batteria bassa: sotto questa percentuale, senza cavo, la riga di stato diventa rossa (come l'orologio).
 #define BATTERIA_BASSA_PERCENTO 20
@@ -102,7 +103,7 @@ static volatile int modalita = MODALITA_LUCE;
 static volatile int consumo = CONSUMO_RISPARMIO;
 static volatile int velocita = 0;
 static volatile bool in_impostazioni = false;
-static lv_obj_t *assistente = NULL, *impostazioni = NULL, *tasto_ingranaggio = NULL;
+static lv_obj_t *assistente = NULL, *impostazioni = NULL, *tasto_ingranaggio = NULL, *griglia = NULL;
 static lv_obj_t *tasto_modalita_testo = NULL, *tasto_consumo_testo = NULL;
 // Pannello della risposta: l'ultima risposta (testo_voce) con in cima la riga dei suoi tempi, scorrevole, con Chiudi. Sta
 // sopra la schermata dell'assistente, come sull'orologio.
@@ -192,6 +193,7 @@ static void aggiorna_bloccato(void)
     visibile(assistente, abbinato && sbloccato && !in_impostazioni);
     visibile(impostazioni, abbinato && sbloccato && in_impostazioni);
     visibile(tasto_ingranaggio, abbinato && sbloccato && !in_impostazioni);   // dentro c'e' Indietro
+    visibile(griglia, abbinato && !sbloccato);   // il gesto serve solo da bloccato (e da abbinato)
     if (!(abbinato && sbloccato)) visibile(pannello_voce, false);
 }
 
@@ -819,6 +821,120 @@ static void disegna_pannello(lv_obj_t *schermo)
     lv_obj_add_flag(pannello_voce, LV_OBJ_FLAG_HIDDEN);
 }
 
+// ---- gesto di sblocco (come l'orologio, PROTOCOLLO.md del PC "Firmware felice-wifi, quinto giro") -----------------------
+// 9 punti in una griglia 3x3, da bloccato e abbinato, nello stesso posto della schermata dell'assistente. Il gesto e' la
+// sequenza dei punti toccati (1-9 per righe, dall'alto a sinistra): un punto puo' tornare, ma non due volte di fila; da
+// GESTO_MIN a GESTO_MAX punti (regola del PC, pc\gesto.mjs). Va al PC nel campo "pin" di "sblocca" e il PC lo confronta con
+// l'impronta; vale fino a mezzanotte come la frase. Misure in pixel, assolute: la griglia (3 passi da 66 px) sta nella zona
+// dei contenuti, dentro il cerchio. GESTO_RAGGIO largo apposta (quasi mezzo passo), perche' sia sensibile.
+// Memoria: 11 oggetti di LVGL creati una volta (nella PSRAM) e circa 200 byte di variabili qui sotto.
+#define GESTO_PASSO  66
+#define GESTO_LATO   (3 * GESTO_PASSO)
+#define GESTO_RAGGIO 30
+#define GESTO_PUNTO  30   // il diametro del punto disegnato
+#define GESTO_MIN    4
+#define GESTO_MAX    16
+#define COLORE_PUNTO  0x3A4048
+#define COLORE_ACCESO 0x7AA9A1
+static lv_obj_t *punti[9], *traccia = NULL;   // `griglia` e' dichiarata in testa (la mostra aggiorna_bloccato)
+static lv_point_t tratti[GESTO_MAX];
+static char gesto[GESTO_MAX + 1];
+static int n_gesto = 0;
+static int ultimo_x = -1, ultimo_y = -1;   // posizione precedente del dito, per i movimenti veloci
+
+static void azzera_gesto(void)
+{
+    n_gesto = 0;
+    ultimo_x = ultimo_y = -1;
+    memset(gesto, 0, sizeof gesto);
+    lv_line_set_points(traccia, tratti, 0);
+    for (int i = 0; i < 9; i++) lv_obj_set_style_bg_color(punti[i], lv_color_hex(COLORE_PUNTO), 0);
+}
+
+// Callback di LVGL sulla griglia (blocco gia' preso): il dito accende i punti che attraversa; al rilascio, se i punti sono
+// abbastanza, il gesto parte per il PC e il disegno si cancella subito. Un gesto troppo corto dice solo "Errore, ripetere".
+static void gesto_evento(lv_event_t *e)
+{
+    lv_event_code_t c = lv_event_get_code(e);
+    if (c == LV_EVENT_PRESSED) azzera_gesto();
+    if (c == LV_EVENT_PRESSED || c == LV_EVENT_PRESSING) {
+        lv_indev_t *in = lv_indev_get_act();
+        if (!in) return;
+        lv_point_t p;
+        lv_area_t a;
+        lv_indev_get_point(in, &p);
+        lv_obj_get_coords(griglia, &a);
+        int x = p.x - a.x1, y = p.y - a.y1;
+        // Si controlla tutto il tratto dalla posizione precedente a questa, a passi di 5 px: con un movimento veloce il dito
+        // puo' saltare un punto fra due letture del touch (come l'orologio, a passi proporzionati alla griglia piu' piccola).
+        int x0 = ultimo_x < 0 ? x : ultimo_x, y0 = ultimo_y < 0 ? y : ultimo_y;
+        int dist = abs(x - x0) > abs(y - y0) ? abs(x - x0) : abs(y - y0);
+        int passi = dist / 5 + 1;
+        for (int s = 1; s <= passi && n_gesto < GESTO_MAX; s++) {
+            int sx = x0 + (x - x0) * s / passi, sy = y0 + (y - y0) * s / passi;
+            for (int i = 0; i < 9; i++) {
+                int cx = GESTO_PASSO / 2 + (i % 3) * GESTO_PASSO, cy = GESTO_PASSO / 2 + (i / 3) * GESTO_PASSO;
+                int dx = sx - cx, dy = sy - cy;
+                if (dx * dx + dy * dy > GESTO_RAGGIO * GESTO_RAGGIO) continue;
+                if (n_gesto > 0 && gesto[n_gesto - 1] == '1' + i) break;   // ancora sullo stesso punto
+                gesto[n_gesto] = (char)('1' + i);
+                tratti[n_gesto].x = (lv_coord_t)cx;
+                tratti[n_gesto].y = (lv_coord_t)cy;
+                n_gesto++;
+                lv_line_set_points(traccia, tratti, (uint16_t)n_gesto);
+                lv_obj_set_style_bg_color(punti[i], lv_color_hex(COLORE_ACCESO), 0);
+                break;
+            }
+        }
+        ultimo_x = x;
+        ultimo_y = y;
+    } else if (c == LV_EVENT_RELEASED || c == LV_EVENT_PRESS_LOST) {
+        if (n_gesto >= GESTO_MIN) {
+            char json[80];
+            snprintf(json, sizeof json, "{\"t\":\"sblocca\",\"pin\":\"%s\"}", gesto);
+            lv_label_set_text(l_fascia, "Controllo...");
+            if (!spedisci(json)) lv_label_set_text(l_fascia, "Errore, ripetere");
+            memset(json, 0, sizeof json);
+        } else if (n_gesto > 0) {
+            lv_label_set_text(l_fascia, "Errore, ripetere");
+        }
+        azzera_gesto();
+    }
+}
+
+// La griglia, creata una volta e poi mostrata o nascosta (aggiorna_bloccato). Il dito resta della griglia: niente
+// scorrimento passato allo schermo e niente "pressione persa" se esce un attimo dal bordo.
+static void disegna_griglia(lv_obj_t *schermo)
+{
+    griglia = lv_obj_create(schermo);
+    lv_obj_remove_style_all(griglia);
+    lv_obj_set_size(griglia, GESTO_LATO, GESTO_LATO);
+    lv_obj_align(griglia, LV_ALIGN_TOP_MID, 0, AREA_Y);
+    lv_obj_add_flag(griglia, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(griglia, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(griglia, LV_OBJ_FLAG_SCROLL_CHAIN | LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_flag(griglia, LV_OBJ_FLAG_PRESS_LOCK);
+    lv_obj_add_event_cb(griglia, gesto_evento, LV_EVENT_ALL, NULL);
+    traccia = lv_line_create(griglia);
+    lv_obj_set_size(traccia, GESTO_LATO, GESTO_LATO);
+    lv_obj_set_pos(traccia, 0, 0);
+    lv_obj_set_style_line_width(traccia, 8, 0);
+    lv_obj_set_style_line_color(traccia, lv_color_hex(COLORE_ACCESO), 0);
+    lv_obj_set_style_line_rounded(traccia, true, 0);
+    lv_obj_clear_flag(traccia, LV_OBJ_FLAG_CLICKABLE);
+    for (int i = 0; i < 9; i++) {
+        punti[i] = lv_obj_create(griglia);
+        lv_obj_remove_style_all(punti[i]);
+        lv_obj_set_size(punti[i], GESTO_PUNTO, GESTO_PUNTO);
+        lv_obj_set_style_radius(punti[i], LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_opa(punti[i], LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(punti[i], lv_color_hex(COLORE_PUNTO), 0);
+        lv_obj_clear_flag(punti[i], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_pos(punti[i], GESTO_PASSO / 2 + (i % 3) * GESTO_PASSO - GESTO_PUNTO / 2, GESTO_PASSO / 2 + (i / 3) * GESTO_PASSO - GESTO_PUNTO / 2);
+    }
+    lv_obj_add_flag(griglia, LV_OBJ_FLAG_HIDDEN);
+}
+
 // ---- disegno ----------------------------------------------------------------------------------------------------------
 
 static void tocco_velo(lv_event_t *e) { (void)e; sveglia_chiesta = true; sveglia_veglia(); }
@@ -846,6 +962,7 @@ static void disegna(void)
     lv_label_set_long_mode(l_fascia, LV_LABEL_LONG_DOT);
     lv_obj_set_height(l_fascia, 40);   // due righe del carattere da 16 px; un testo piu' lungo finisce con "..."
 
+    disegna_griglia(s);
     disegna_assistente(s);
     disegna_impostazioni(s);
     disegna_pannello(s);   // dopo: sta sopra la schermata dell'assistente
@@ -943,6 +1060,13 @@ static void gestisci_risposta(const char *inviato, const char *testo)
             if (ok) spedisci_come("{\"t\":\"punto\"}", true);
             else { snprintf(riga, sizeof riga, "Letto: il PC dice %.60s", motivo); errore("punto", riga); }
         }
+    } else if (strstr(inviato, "\"sblocca\"")) {
+        // Il gesto: come la frase vale fino a `scade` (letta qui sopra) e la schermata dell'assistente si mostra subito. Un
+        // gesto sbagliato dice solo "Errore, ripetere" (come l'orologio); tre errori di fila, fra gesti e frasi, scollegano.
+        if (ok) { leggi_cod(r); leggi_scade(r); sblocco_riuscito(); fascia("Sbloccato"); }
+        else if (strcmp(motivo, "pin_errato") == 0) errore("sblocca", "Errore, ripetere");
+        else if (strcmp(motivo, "scollegato") == 0) errore("sblocca", "Watcher scollegato: va riabbinato col cavo");
+        else { snprintf(riga, sizeof riga, "Il PC dice: %.60s", motivo); errore("sblocca", riga); }
     } else if (strstr(inviato, "\"aggiorna\"")) {
         aggiorna_da(r, ok, motivo);
     } else if (strstr(inviato, "\"blocca\"")) {
@@ -959,7 +1083,8 @@ static void gestisci_risposta(const char *inviato, const char *testo)
 
 static const char *origine_di(const char *json)
 {
-    return strstr(json, "\"aggiorna\"") ? "aggiorna" : strstr(json, "\"blocca\"") ? "blocca" : strstr(json, "\"punto") ? "punto" : "stato";
+    return strstr(json, "\"sblocca\"") ? "sblocca" : strstr(json, "\"aggiorna\"") ? "aggiorna" : strstr(json, "\"blocca\"") ? "blocca"
+         : strstr(json, "\"punto") ? "punto" : "stato";
 }
 
 #define TELEMETRIA_PAUSA_MS       2000
