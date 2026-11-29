@@ -37,6 +37,7 @@
 #include "esp_heap_caps.h"
 #include "cJSON.h"
 #include "mbedtls/base64.h"
+#include "esp_random.h"
 #include "sensecap-watcher.h"
 #include "memoria.h"
 #include "rete.h"
@@ -765,6 +766,285 @@ static void punto_visto_controlla(uint32_t t)
     spedisci_come(json, true);
 }
 
+// ---- approvazioni (come l'orologio, PROTOCOLLO.md del PC "Approvazioni dall'orologio") -------------------------------
+// Le richieste di approvazione (chiavi dei comandi, pubblicazioni) si approvano con due tocchi: "Si'" diventa "Confermo" per
+// CONFERMA_MS, e solo il secondo tocco manda "approva"; "No" manda "nega" al primo. Il segreto che apre la serratura lo
+// genera il Watcher col generatore hardware (esp_fill_random), lo scrive in NVS PRIMA di mandarlo e non lo mostra ne' lo
+// scrive nel registro; al PC va solo dentro le buste cifrate. Finche' il PC non dice `ser` si rimanda "approvatore" ogni
+// APPROVATORE_OGNI_MS, solo a schermo acceso. Le richieste si chiedono insieme al punto e stanno in cima alla schermata
+// dell'assistente; una richiesta nuova accende la luce (tranne in Silenzioso) e, a schermo spento e da sbloccato, lo schermo.
+// Il PC oggi accetta le approvazioni solo dal dispositivo "orologio" (serratura `orologio`, pc\servizio_nucleo.mjs): al
+// Watcher risponde {"ok":false,"motivo":"non_ancora"}. Il firmware lo prende in silenzio (niente fascia, niente telemetria)
+// e da li' chiede le richieste solo ogni APPROVAZIONI_NON_ANCORA_MS: quando il PC le accettera', bastera' quel giro.
+#define RICHIESTE_MAX 3                       // OROLOGIO_RICHIESTE_MAX del PC: le altre restano sul telefono
+#define RICHIESTE_SPENTO_OGNI_MS 30000        // In ascolto, a schermo spento (come l'orologio)
+#define CONFERMA_MS   5000
+#define APPROVATORE_OGNI_MS (10 * 60 * 1000)  // la vita di una richiesta di diventare approvatore sul PC (come l'orologio)
+// Assoluto e cautela nostra: un PC che risponde "non_ancora" cambia solo con un aggiornamento del PC; mezz'ora basta per
+// accorgersene senza consumare batteria ogni 30 s.
+#define APPROVAZIONI_NON_ANCORA_MS (30 * 60 * 1000)
+#define COLORE_LIVE 0xE06C5A
+#define LUCE_RICHIESTA 4u
+typedef struct { char id[33]; char t[84]; char d[204]; char v[48]; bool live; } richiesta_app_t;
+static richiesta_app_t *rich = NULL;          // PSRAM, RICHIESTE_MAX; si tocca col blocco di LVGL
+static int n_rich = 0, n_rich_tot = 0;
+static bool appr_ser = false;                 // il PC ha la serratura del Watcher (solo il dialogo)
+static bool richieste_mai = true;
+static char rich_firma[RICHIESTE_MAX * 33 + 4];   // gli id a schermo in fila: lo stesso elenco non si ridisegna
+static char rich_viste[RICHIESTE_MAX * 33 + 4];   // gli id gia' segnalati (solo il dialogo)
+static char appr_riga[72];                    // la riga discreta sullo stato dell'approvatore, "" = niente
+static lv_obj_t *box_rich = NULL;
+static lv_obj_t *si_tasto[RICHIESTE_MAX], *no_tasto[RICHIESTE_MAX], *si_testo[RICHIESTE_MAX];
+static uint32_t conferma_fino[RICHIESTE_MAX];  // 0 = "Si'", altrimenti fino a quando vale "Confermo"
+static uint32_t approvatore_inviato_ms = 0;
+static bool approvatore_mai = true;
+static volatile uint32_t non_ancora_dal = 0;  // 0 = il PC le accetta (o non lo si sa ancora)
+static uint32_t richieste_chieste_ms = 0;     // solo veglia
+
+// Si possono chiedere le richieste adesso? Si', salvo un "non_ancora" recente.
+static bool approvazioni_ora(uint32_t t)
+{
+    const uint32_t d = non_ancora_dal;
+    return !d || t - d >= APPROVAZIONI_NON_ANCORA_MS;
+}
+
+static void tocco_si(lv_event_t *e)
+{
+    const int k = (int)(intptr_t)lv_event_get_user_data(e);
+    if (!rich || k < 0 || k >= n_rich || !si_testo[k]) return;
+    const uint32_t t = adesso_ms();
+    if (!conferma_fino[k] || (int32_t)(t - conferma_fino[k]) >= 0) {
+        conferma_fino[k] = (t + CONFERMA_MS) | 1;
+        lv_label_set_text(si_testo[k], "Confermo");
+        return;
+    }
+    conferma_fino[k] = 0;
+    char s[65], json[160];
+    if (!memoria_segreto_approva(s)) { lv_label_set_text(l_fascia, "Approvazioni: il Watcher non e' ancora approvatore"); return; }
+    snprintf(json, sizeof json, "{\"t\":\"approva\",\"id\":\"%.32s\",\"segreto\":\"%.64s\"}", rich[k].id, s);
+    const bool in_coda = spedisci(json);
+    memset(s, 0, sizeof s);
+    memset(json, 0, sizeof json);
+    if (!in_coda) { lv_label_set_text(l_fascia, "Approvazione non partita: riprova"); lv_label_set_text(si_testo[k], "Si'"); return; }
+    lv_label_set_text(si_testo[k], "Invio...");
+    abilita(si_tasto[k], false);
+    abilita(no_tasto[k], false);
+}
+
+static void tocco_no(lv_event_t *e)
+{
+    const int k = (int)(intptr_t)lv_event_get_user_data(e);
+    if (!rich || k < 0 || k >= n_rich) return;
+    char json[96];
+    snprintf(json, sizeof json, "{\"t\":\"nega\",\"id\":\"%.32s\"}", rich[k].id);
+    if (!spedisci(json)) { lv_label_set_text(l_fascia, "Risposta non partita: riprova"); return; }
+    conferma_fino[k] = 0;
+    abilita(si_tasto[k], false);
+    abilita(no_tasto[k], false);
+}
+
+// "Confermo" non toccato in tempo torna "Si'". Timer di LVGL (blocco gia' preso).
+static void timer_conferma(lv_timer_t *tm)
+{
+    (void)tm;
+    const uint32_t t = adesso_ms();
+    for (int k = 0; k < RICHIESTE_MAX; k++) {
+        if (!conferma_fino[k] || (int32_t)(t - conferma_fino[k]) < 0) continue;
+        conferma_fino[k] = 0;
+        if (si_testo[k]) lv_label_set_text(si_testo[k], "Si'");
+    }
+}
+
+// Le schede in cima alla schermata, da `rich`. Col blocco di LVGL preso.
+static void disegna_richieste_bloccato(void)
+{
+    lv_obj_clean(box_rich);
+    memset(si_tasto, 0, sizeof si_tasto);
+    memset(no_tasto, 0, sizeof no_tasto);
+    memset(si_testo, 0, sizeof si_testo);
+    memset(conferma_fino, 0, sizeof conferma_fino);
+    for (int k = 0; k < n_rich; k++) {
+        const richiesta_app_t *q = &rich[k];
+        lv_obj_t *c = lv_obj_create(box_rich);
+        lv_obj_remove_style_all(c);
+        lv_obj_set_size(c, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_set_style_bg_color(c, lv_color_hex(q->live ? 0x3A1E1E : COLORE_VOCE), 0);
+        lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+        lv_obj_set_style_radius(c, 12, 0);
+        lv_obj_set_style_pad_all(c, 10, 0);
+        lv_obj_set_style_pad_row(c, 6, 0);
+        if (q->live) { lv_obj_set_style_border_color(c, lv_color_hex(COLORE_LIVE), 0); lv_obj_set_style_border_width(c, 2, 0); }
+        lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
+        lv_obj_clear_flag(c, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_clear_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+        if (q->live) lv_label_set_text(scritta_punto(c, &lv_font_montserrat_18, COLORE_LIVE), "PUBBLICAZIONE LIVE");
+        lv_label_set_text(scritta_punto(c, &lv_font_montserrat_18, COLORE_TESTO), q->t[0] ? q->t : "Richiesta di approvazione");
+        if (q->d[0]) lv_label_set_text(scritta_punto(c, &lv_font_montserrat_16, COLORE_TENUE), q->d);
+        if (q->v[0]) lv_label_set_text_fmt(scritta_punto(c, &lv_font_montserrat_16, COLORE_TENUE), "Chiave: %s", q->v);
+        lv_obj_t *f = fila(c, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(f, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        si_tasto[k] = tasto(f, "Si'", tocco_si, k, 110, 44, &lv_font_montserrat_18, &si_testo[k]);
+        no_tasto[k] = tasto(f, "No", tocco_no, k, 110, 44, &lv_font_montserrat_18, NULL);
+    }
+    if (n_rich_tot > n_rich) lv_label_set_text_fmt(scritta_punto(box_rich, &lv_font_montserrat_16, COLORE_TENUE), "+%d sul telefono", n_rich_tot - n_rich);
+    if (appr_riga[0]) lv_label_set_text(scritta_punto(box_rich, &lv_font_montserrat_16, COLORE_TENUE), appr_riga);
+    visibile(box_rich, n_rich > 0 || appr_riga[0]);
+}
+
+static void ridisegna_richieste(void)
+{
+    if (!box_rich || !rich) return;
+    lvgl_port_lock(0);
+    disegna_richieste_bloccato();
+    lvgl_port_unlock();
+}
+
+// Se serve, manda "approvatore" (dal dialogo, dopo un elenco con ser falso). Il segreto si genera solo se non c'e', e si
+// scrive in NVS prima dell'invio: se la busta parte e la risposta si perde, il Watcher ha gia' il segreto che il PC conosce.
+static void approvatore_se_serve(void)
+{
+    if (appr_ser) { if (appr_riga[0]) { appr_riga[0] = 0; ridisegna_richieste(); } return; }
+    const uint32_t t = adesso_ms();
+    if (!approvatore_mai && t - approvatore_inviato_ms < APPROVATORE_OGNI_MS) return;
+    char s[65];
+    if (!memoria_segreto_approva(s)) {
+        uint8_t b[32];
+        esp_fill_random(b, sizeof b);
+        for (int i = 0; i < 32; i++) snprintf(s + 2 * i, 3, "%02x", b[i]);
+        memset(b, 0, sizeof b);
+        if (!memoria_imposta_segreto_approva(s)) { memset(s, 0, sizeof s); ESP_LOGW(TAG, "approvatore: segreto non salvato"); return; }
+    }
+    char json[160];
+    snprintf(json, sizeof json, "{\"t\":\"approvatore\",\"segreto\":\"%.64s\"}", s);
+    const bool in_coda = spedisci_come(json, true);
+    memset(s, 0, sizeof s);
+    memset(json, 0, sizeof json);
+    if (!in_coda) return;   // coda piena: al prossimo elenco
+    approvatore_inviato_ms = t;
+    approvatore_mai = false;
+}
+
+// Risposta a "richieste" (dialogo): il JSON si legge senza blocco, il blocco solo per scambiare e ridisegnare.
+static void richieste_ricevi(const cJSON *r)
+{
+    if (!rich) return;
+    appr_ser = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "ser"));
+    richiesta_app_t nuove[RICHIESTE_MAX];
+    memset(nuove, 0, sizeof nuove);
+    int k = 0;
+    const cJSON *x = NULL;
+    cJSON_ArrayForEach(x, cJSON_GetObjectItemCaseSensitive(r, "r")) {
+        if (k >= RICHIESTE_MAX) break;
+        richiesta_app_t *q = &nuove[k];
+        copia(q->id, sizeof q->id, cJSON_GetObjectItemCaseSensitive(x, "id"));
+        if (!q->id[0]) continue;
+        copia(q->t, sizeof q->t, cJSON_GetObjectItemCaseSensitive(x, "t"));
+        copia(q->d, sizeof q->d, cJSON_GetObjectItemCaseSensitive(x, "d"));
+        copia(q->v, sizeof q->v, cJSON_GetObjectItemCaseSensitive(x, "v"));
+        q->live = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(x, "live"));
+        k++;
+    }
+    const cJSON *n = cJSON_GetObjectItemCaseSensitive(r, "n");
+    const int tot = cJSON_IsNumber(n) && n->valueint >= k ? n->valueint : k;
+    char firma[sizeof rich_firma];
+    firma[0] = 0;
+    bool nuova = false;
+    for (int i = 0; i < k; i++) {
+        strncat(firma, nuove[i].id, sizeof firma - strlen(firma) - 1);
+        if (!strstr(rich_viste, nuove[i].id)) nuova = true;
+    }
+    snprintf(rich_viste, sizeof rich_viste, "%s", firma);
+    if (nuova) luce_accendi(LUCE_RICHIESTA);
+    if (k == 0) luce_spegni(LUCE_RICHIESTA);
+    if (!richieste_mai && strcmp(firma, rich_firma) == 0 && tot == n_rich_tot) return;
+    lvgl_port_lock(0);
+    memcpy(rich, nuove, sizeof nuove);
+    n_rich = k;
+    n_rich_tot = tot;
+    snprintf(rich_firma, sizeof rich_firma, "%s", firma);
+    richieste_mai = false;
+    if (box_rich) disegna_richieste_bloccato();
+    // Una richiesta NUOVA a schermo spento lo accende sulla richiesta con Si'/No (eccezione voluta a "lo schermo lo accende
+    // solo chi usa il Watcher", come l'orologio: senza, chi lo porta non sa che deve guardare). Solo da sbloccato.
+    if (nuova && !schermo_acceso && sbloccato) {
+        visibile(pannello_voce, false);
+        in_impostazioni = false;
+        accendi_bloccato();
+        if (assistente) lv_obj_scroll_to_y(assistente, 0, LV_ANIM_OFF);
+    }
+    lvgl_port_unlock();
+}
+
+static void bloccato_ora(void);   // nel dialogo, piu' sotto
+
+// Le risposte del PC ai messaggi delle approvazioni (dialogo). Bloccato: lo schermo torna a quello di blocco.
+static void approvazioni_risposta(const char *inviato, const cJSON *r, bool ok, const char *motivo)
+{
+    if (!ok && strcmp(motivo, "bloccato") == 0) { bloccato_ora(); return; }
+    // Il PC non accetta ancora le approvazioni da questo dispositivo: in silenzio, e si riprova di rado.
+    if (!ok && strcmp(motivo, "non_ancora") == 0) {
+        non_ancora_dal = adesso_ms() | 1;
+        if (strstr(inviato, "\"approva\"") || strstr(inviato, "\"nega\"")) fascia("Approvazioni non ancora attive per il Watcher");
+        return;
+    }
+    if (ok) non_ancora_dal = 0;
+    if (strstr(inviato, "\"richieste\"")) {
+        // L'approvatore si rimanda solo a schermo acceso: a schermo spento (In ascolto) rimandarlo ogni 10 minuti farebbe
+        // suonare il telefono senza che nessuno guardi il Watcher.
+        if (ok) { richieste_ricevi(r); if (schermo_acceso) approvatore_se_serve(); }
+        return;
+    }
+    if (strstr(inviato, "\"approvatore\"")) {
+        if (ok) snprintf(appr_riga, sizeof appr_riga, "Approvazioni: in attesa del si' sul telefono");
+        else if (strcmp(motivo, "senza_telefono") == 0) snprintf(appr_riga, sizeof appr_riga, "Approvazioni: nessun telefono abbinato");
+        else if (strcmp(motivo, "formato") == 0) {   // segreto rovinato: se ne fa uno nuovo al prossimo elenco
+            memoria_togli_segreto_approva();
+            approvatore_mai = true;
+            snprintf(appr_riga, sizeof appr_riga, "Approvazioni: riprovo");
+        } else snprintf(appr_riga, sizeof appr_riga, "Approvazioni: il PC dice %.40s", motivo);
+        ridisegna_richieste();
+        return;
+    }
+    // "approva" o "nega": un tocco di chi porta il Watcher, quindi l'esito si dice sempre.
+    const bool si = strstr(inviato, "\"approva\"") != NULL;
+    if (ok) {
+        fascia(si ? "Approvato" : "Negato");
+    } else {
+        char riga[80];
+        const cJSON *rim = cJSON_GetObjectItemCaseSensitive(r, "rimasti");
+        if (strcmp(motivo, "materiale") == 0 && cJSON_IsNumber(rim) && rim->valueint <= 0) {
+            memoria_togli_segreto_approva();   // la serratura e' stata tolta: il segreto non vale piu'
+            appr_ser = false;
+            approvatore_mai = true;
+            snprintf(riga, sizeof riga, "Approvazioni tolte: chiedo di nuovo il si' al telefono");
+        } else if (strcmp(motivo, "materiale") == 0) {
+            snprintf(riga, sizeof riga, "Segreto rifiutato: restano %d tentativi", cJSON_IsNumber(rim) ? rim->valueint : 0);
+        } else if (strcmp(motivo, "non_approvatore") == 0) {
+            approvatore_mai = true;
+            snprintf(riga, sizeof riga, "Watcher non approvatore: chiedo il si' al telefono");
+        } else {
+            snprintf(riga, sizeof riga, "%s",
+                     strcmp(motivo, "scaduta") == 0 ? "Richiesta scaduta"
+                     : strcmp(motivo, "decisa") == 0 ? "Richiesta gia' decisa"
+                     : strcmp(motivo, "non_ammessa") == 0 ? "Questa la decide il telefono"
+                     : strcmp(motivo, "voce_inesistente") == 0 ? "Chiave inesistente: richiesta caduta"
+                     : strcmp(motivo, "formato") == 0 ? "Richiesta non valida"
+                     : "Il PC non ha accettato");
+        }
+        errore(si ? "approva" : "nega", riga);
+    }
+    spedisci_come("{\"t\":\"richieste\"}", true);   // l'elenco cambia comunque
+}
+
+// Il riquadro delle richieste in cima alla schermata (creato una volta, da disegna_assistente).
+static void disegna_box_richieste(lv_obj_t *genitore)
+{
+    box_rich = fila(genitore, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(box_rich, 8, 0);
+    lv_obj_add_flag(box_rich, LV_OBJ_FLAG_HIDDEN);
+    lv_timer_create(timer_conferma, 500, NULL);
+}
+
 static void disegna_assistente(lv_obj_t *schermo)
 {
     assistente = lv_obj_create(schermo);
@@ -777,6 +1057,7 @@ static void disegna_assistente(lv_obj_t *schermo)
     lv_obj_set_style_pad_bottom(assistente, 12, 0);
     lv_obj_add_flag(assistente, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(assistente, LV_DIR_VER);
+    disegna_box_richieste(assistente);          // le approvazioni in cima, come l'orologio
     crea_tasti_voce(assistente, QUALE_PUNTO);   // Ripeti, Pausa, Velocizza: sempre sotto il messaggio
     sezioni = fila(assistente, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(sezioni, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
@@ -1050,6 +1331,13 @@ static void gestisci_risposta(const char *inviato, const char *testo)
     const char *motivo = cJSON_IsString(m) ? m->valuestring : "";
     char riga[96];
     if (ok && cJSON_GetObjectItemCaseSensitive(r, "scade")) { leggi_cod(r); leggi_scade(r); }
+    // Approvazioni (come l'orologio).
+    if (strstr(inviato, "\"richieste\"") || strstr(inviato, "\"approvatore\"") || strstr(inviato, "\"approva\"")
+        || strstr(inviato, "\"nega\"")) {
+        approvazioni_risposta(inviato, r, ok, motivo);
+        cJSON_Delete(r);
+        return;
+    }
     // Schermata dell'assistente: "punto" e "punto_visto" vanno in silenzio (si chiedono da soli); "punto_letto" e' un tocco:
     // se non arriva lo si dice. Bloccato: lo schermo torna a quello di blocco.
     const bool di_punto = strstr(inviato, "\"punto\"") || strstr(inviato, "\"punto_letto\"") || strstr(inviato, "\"punto_visto\"");
@@ -1084,7 +1372,8 @@ static void gestisci_risposta(const char *inviato, const char *testo)
 static const char *origine_di(const char *json)
 {
     return strstr(json, "\"sblocca\"") ? "sblocca" : strstr(json, "\"aggiorna\"") ? "aggiorna" : strstr(json, "\"blocca\"") ? "blocca"
-         : strstr(json, "\"punto") ? "punto" : "stato";
+         : strstr(json, "\"punto") ? "punto"
+         : strstr(json, "\"approva") || strstr(json, "\"nega\"") || strstr(json, "\"richieste\"") ? "approva" : "stato";
 }
 
 #define TELEMETRIA_PAUSA_MS       2000
@@ -1859,6 +2148,16 @@ static void risposta_vista_controlla_bloccato(uint32_t t)
     if (t - risposta_vista_dal >= PUNTO_VISTO_MS) { luce_spegni(LUCE_RISPOSTA); risposta_vista_dal = 0; }
 }
 
+// Lo stesso per una richiesta di approvazione nuova: vista quando la schermata dell'assistente (dove stanno le richieste)
+// resta PUNTO_VISTO_MS sullo schermo acceso. Col blocco di LVGL preso.
+static void richiesta_vista_controlla_bloccato(uint32_t t)
+{
+    static uint32_t dal = 0;
+    if (!(luce & LUCE_RICHIESTA) || !schermo_acceso || !in_vista(assistente) || in_vista(pannello_voce)) { dal = 0; return; }
+    if (!dal) { dal = t ? t : 1; return; }
+    if (t - dal >= PUNTO_VISTO_MS) { luce_spegni(LUCE_RICHIESTA); dal = 0; }
+}
+
 // Cura della batteria (come l'orologio, PROTOCOLLO.md del PC "Firmware felice-wifi, quarto giro"), dopo ogni lettura.
 // Avviso sotto BATTERIA_BASSA_PERCENTO senza cavo: la scritta nella fascia (quando la voce e l'aggiornamento la lasciano
 // libera) e UN lampo della luce ambra per discesa, in ogni modalita' (e' la batteria, non una risposta); si riarma col cavo o
@@ -1938,6 +2237,7 @@ static void veglia(void *arg)
         if (schermo_acceso && !scarico_in_corso && ascolto_s < 0 && !tasto_giu && ferma > SCHERMO_SPENTO_DOPO_MS) spegni_bloccato();
         if (t - stato_ms >= STATO_OGNI_MS && schermo_acceso) aggiorna_bloccato();   // a schermo spento la aggiorna il risveglio
         risposta_vista_controlla_bloccato(t);
+        richiesta_vista_controlla_bloccato(t);
         lvgl_port_unlock();
         if (!batteria_ms || t - batteria_ms >= BATTERIA_OGNI_MS) { batteria_ms = t ? t : 1; batteria_leggi(&batt); cura_batteria(); }
         if (t - stato_ms < STATO_OGNI_MS) continue;
@@ -1951,6 +2251,13 @@ static void veglia(void *arg)
         const bool in_linea = sbloccato && memoria_abbinato() && rete_fase() == RETE_COLLEGATA && !voce_occupata;
         if (in_linea && schermo_acceso && (punto_da_chiedere || t - punto_chiesto_ms >= PUNTO_OGNI_MS)) {
             if (spedisci_come("{\"t\":\"punto\"}", true)) { punto_da_chiedere = false; punto_chiesto_ms = t; }
+            // Le approvazioni allo stesso ritmo (come l'orologio), salvo un "non_ancora" recente del PC.
+            if (approvazioni_ora(t) && spedisci_come("{\"t\":\"richieste\"}", true)) richieste_chieste_ms = t;
+        } else if (in_linea && !schermo_acceso && consumo == CONSUMO_IN_ASCOLTO && t - richieste_chieste_ms >= RICHIESTE_SPENTO_OGNI_MS
+                   && approvazioni_ora(t)) {
+            // In ascolto: a schermo spento solo le richieste di approvazione, senza il punto. Una richiesta nuova accende la
+            // luce e lo schermo (richieste_ricevi). Il giro e' di 2 s: l'intervallo vero e' fra 30 e 32 s.
+            if (spedisci_come("{\"t\":\"richieste\"}", true)) richieste_chieste_ms = t;
         }
         punto_visto_controlla(t);
     }
@@ -1972,6 +2279,7 @@ void app_main(void)
     punto = heap_caps_calloc(1, sizeof(punto_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     punto_nuovo = heap_caps_calloc(1, sizeof(punto_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!punto || !punto_nuovo) { free(punto); free(punto_nuovo); punto = punto_nuovo = NULL; }
+    rich = heap_caps_calloc(RICHIESTE_MAX, sizeof(richiesta_app_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 
     // Come board_init del firmware di fabbrica: prima l'espansore (accende schermo, audio, ADC della batteria e tiene accesa
     // l'alimentazione), poi LVGL e schermo. Il chip Himax (fotocamera) non serve: la sua alimentazione si toglie subito.
