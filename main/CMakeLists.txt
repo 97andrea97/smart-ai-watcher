@@ -3,5 +3,5 @@
 # (sensecap-watcher.h) include header di molti componenti (esp_adc, fatfs, sdmmc, esp_lvgl_port, sscma_client...): cosi' li
 # vede tutti senza indovinare l'elenco esatto di ESP-IDF v5.2.1.
 idf_component_register(
-    SRCS main.c memoria.c rete.c seriale.c aggiorna.c batteria.c voce.c telemetria.c
+    SRCS main.c memoria.c rete.c seriale.c aggiorna.c batteria.c voce.c telemetria.c wifi_schermo.c
     INCLUDE_DIRS .)
