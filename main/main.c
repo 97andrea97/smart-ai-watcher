@@ -530,10 +530,9 @@ static void orecchio(void *arg)
         voce_campioni_pronti = 0;
         __sync_synchronize();
         posto.pieno = true;   // da qui `parla` puo' gia' mandare i pezzi pronti
-        // LED blu tenue: ascolto (29/11/2026: il rosso mentre si parla si legge come errore).
-        bsp_rgb_set(0, 0, 18);
-        long n = voce_registra(pcm, max, continua_registrazione);
+        // Nessuna luce mentre si parla (Andrea, 29/11/2026: "non voglio proprio che ci sia una luce").
         bsp_rgb_set(0, 0, 0);
+        long n = voce_registra(pcm, max, continua_registrazione);
         xSemaphoreGive(codec_libero);
         ascolto_s = -1;
         posto.n = n;
