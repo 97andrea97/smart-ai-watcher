@@ -46,6 +46,7 @@
 #include "batteria.h"
 #include "voce.h"
 #include "telemetria.h"
+#include "wifi_schermo.h"
 
 static const char *TAG = "smart-ai";
 
@@ -511,6 +512,16 @@ static void tocco_aggiorna(lv_event_t *e)
     spedisci(json);
 }
 
+// Schermata Wifi (wifi_schermo.c, come l'orologio): aggiungere una rete senza cavo. Mai mentre la voce lavora o si scarica un
+// aggiornamento: ferma il giro della wifi. Dal tasto in alto a destra (sempre, anche da bloccato: senza wifi non si sblocca)
+// e dalle Impostazioni.
+static void tocco_wifi(lv_event_t *e)
+{
+    (void)e;
+    if (voce_occupata || scarico_in_corso) { lv_label_set_text(l_fascia, "Wifi: aspetta che finisca"); return; }
+    wifi_schermo_apri();
+}
+
 static void tocco_stato(lv_event_t *e) { (void)e; lv_label_set_text(l_fascia, "Chiedo al PC..."); spedisci("{\"t\":\"stato\"}"); }
 static void tocco_blocca(lv_event_t *e) { (void)e; spedisci("{\"t\":\"blocca\"}"); }
 static void tocco_spegni(lv_event_t *e) { (void)e; spegni_chiesto = true; sveglia_veglia(); }
@@ -539,6 +550,7 @@ static void disegna_impostazioni(lv_obj_t *schermo)
     snprintf(testo, sizeof testo, "Consumo: %s", nome_consumo(consumo));
     tasto_impostazione(testo, tocco_consumo, &tasto_consumo_testo);
     tasto_impostazione("Aggiorna", tocco_aggiorna, NULL);   // quarto, come l'orologio
+    tasto_impostazione("Wifi", tocco_wifi, NULL);
     tasto_impostazione("Stato", tocco_stato, NULL);
     tasto_impostazione("Blocca", tocco_blocca, NULL);
     tasto_impostazione("Spegni", tocco_spegni, NULL);
@@ -752,7 +764,8 @@ static void punto_visto_controlla(uint32_t t)
     if (!punto) return;
     char id[33];
     lvgl_port_lock(0);
-    const bool visto_ora = sbloccato && schermo_acceso && !in_impostazioni && !punto_mai && punto->id[0] && !in_vista(pannello_voce);
+    const bool visto_ora = sbloccato && schermo_acceso && !in_impostazioni && !punto_mai && punto->id[0] && !in_vista(pannello_voce)
+                           && !wifi_schermo_aperto();
     snprintf(id, sizeof id, "%s", punto->id);
     lvgl_port_unlock();
     if (!visto_ora) { punto_mostrato_ms = 0; return; }
@@ -1238,6 +1251,9 @@ static void disegna(void)
     tasto_ingranaggio = tasto(s, LV_SYMBOL_SETTINGS, tocco_impostazioni, 0, 52, 40, &lv_font_montserrat_24, NULL);
     lv_obj_align(tasto_ingranaggio, LV_ALIGN_TOP_LEFT, 72, 54);
     lv_obj_add_flag(tasto_ingranaggio, LV_OBJ_FLAG_HIDDEN);
+    // In alto a destra il Wifi (come l'orologio), sempre in vista: fuori casa serve proprio quando non c'e' rete.
+    lv_obj_t *wifi = tasto(s, LV_SYMBOL_WIFI, tocco_wifi, 0, 52, 40, &lv_font_montserrat_24, NULL);
+    lv_obj_align(wifi, LV_ALIGN_TOP_RIGHT, -72, 54);
 
     l_fascia = etichetta(s, &lv_font_montserrat_16, COLORE_TENUE, AREA_L, 100);
     lv_label_set_long_mode(l_fascia, LV_LABEL_LONG_DOT);
@@ -1449,6 +1465,7 @@ static void orecchio(void *arg)
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         if (posto.pieno || !tasto_giu) continue;   // un clic gia' finito: niente da registrare
+        if (wifi_schermo_aperto()) wifi_schermo_chiudi_presto();   // la chiude il suo timer di LVGL, e la wifi riparte
         // Se suona una risposta, la pressione la ferma (continua_ascolto) e il codec torna libero in pochi millisecondi.
         if (xSemaphoreTake(codec_libero, pdMS_TO_TICKS(ATTESA_AUDIO_LIBERO_MS)) != pdTRUE) { fascia("Altoparlante occupato: riprova"); continue; }
         size_t max = (size_t)VOCE_MAX_S * VOCE_HZ;
@@ -2047,7 +2064,8 @@ static void spegni(void)
 static void scorri(int32_t passi)
 {
     lvgl_port_lock(0);
-    lv_obj_t *s = in_vista(pannello_voce) ? pannello_voce : in_vista(impostazioni) ? impostazioni : in_vista(assistente) ? assistente : NULL;
+    lv_obj_t *s = wifi_schermo_aperto() ? NULL : in_vista(pannello_voce) ? pannello_voce : in_vista(impostazioni) ? impostazioni
+                : in_vista(assistente) ? assistente : NULL;
     if (s) {
         // Destra = avanti nel testo. lv_obj_scroll_by di LVGL 8 non si ferma ai bordi: si limita con scroll_bottom e scroll_top.
         lv_coord_t px = (lv_coord_t)(passi * PASSO_SCORRI_PX);
@@ -2183,7 +2201,7 @@ static void cura_batteria(void)
     if (p < 0) return;
     if (batt.cavo || p >= BATTERIA_RIARMO_PERCENTO) { avvisata = false; da_scrivere = false; }
     else if (p <= BATTERIA_BASSA_PERCENTO && !avvisata) { avvisata = true; da_scrivere = true; lampo(true); }
-    if (da_scrivere && !voce_occupata && !scarico_in_corso) {
+    if (da_scrivere && !voce_occupata && !scarico_in_corso && !wifi_schermo_aperto()) {
         char riga[48];
         snprintf(riga, sizeof riga, "Batteria al %d%%: mettilo in carica", p);
         fascia(riga);
