@@ -1,5 +1,5 @@
 # Firmware del SenseCAP Watcher di smart-AI (ESP-IDF v5.2.1). Si compila su GitHub Actions:
-# .github/workflows/firmware.yml. Base: examples/factory_firmware di Seeed (componenti in components/).
+# .github/workflows/firmware.yml. Base: examples/factory_firmware di Seeed (componenti Seeed in seeed/, fuori da components/).
 cmake_minimum_required(VERSION 3.16)
 
 # La versione e' il commit da cui si compila (la mette firmware.yml): il PC la confronta con quella

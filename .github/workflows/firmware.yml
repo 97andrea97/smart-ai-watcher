@@ -41,7 +41,14 @@ jobs:
           export VERSIONE_FIRMWARE="${VERSIONE_FIRMWARE:0:7}"
           . "$IDF_PATH/export.sh"
           idf.py --version
-          idf.py set-target esp32s3 build
+          # Se la compilazione fallisce, le prime righe d'errore diventano annotazioni (::error::): si leggono dall'API
+          # pubblica dei check-run senza chiavi, mentre il registro completo chiede un accesso (29/11/2026).
+          if ! idf.py set-target esp32s3 build > build.log 2>&1; then
+            tail -n 60 build.log
+            grep -E "error:|Error:|ERROR|CMake Error|undefined reference|No such file" build.log | grep -v "^--" | head -n 40 | cut -c1-900 | while IFS= read -r riga; do echo "::error::$riga"; done
+            exit 1
+          fi
+          tail -n 5 build.log
           mkdir -p uscita
           cp build/bootloader/bootloader.bin uscita/
           cp build/partition_table/partition-table.bin uscita/

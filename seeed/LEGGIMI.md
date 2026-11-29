@@ -28,6 +28,10 @@ il manifesto. Qui:
 
 ## Perche' la copia locale e non il registro
 
+La copia sta in `seeed/` e non in `components/` (29/11/2026, prima compilazione): ESP-IDF scansiona da solo `components/`
+del progetto e, con gli `override_path`, ogni componente risultava due volte ("version solving failed" su `sscma_client`).
+Negli esempi Seeed i componenti stanno fuori dal progetto (`../../components`), come qui.
+
 Il pacchetto della scheda chiede LVGL col nome `lvgl` (`REQUIRES ... "lvgl"` in `sensecap-watcher/CMakeLists.txt`) e
 trova gli altri tre componenti con `override_path: "../..."` (`sensecap-watcher/idf_component.yml`): stesso schema degli
 esempi Seeed, che li prendono da `components/` della radice del repository. Il componente prende il nome dalla sua

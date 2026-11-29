@@ -1,4 +1,4 @@
-// Batteria del Watcher (400 mAh) letta con il pacchetto della scheda Seeed (components/sensecap-watcher).
+// Batteria del Watcher (400 mAh) letta con il pacchetto della scheda Seeed (seeed/sensecap-watcher).
 #pragma once
 #include <stdbool.h>
 

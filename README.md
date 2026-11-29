@@ -22,8 +22,8 @@ cavo, e restano nella memoria del Watcher.
 
 ## Componenti e licenze
 
-`components/` contiene una copia dei componenti di https://github.com/Seeed-Studio/SenseCAP-Watcher-Firmware (Apache 2.0)
-e di LVGL 8.4.0 (MIT): origine, commit e cambi in `components/LEGGIMI.md`. Il resto del codice riusa i moduli del firmware
+`seeed/` contiene una copia dei componenti di https://github.com/Seeed-Studio/SenseCAP-Watcher-Firmware (Apache 2.0)
+e di LVGL 8.4.0 (MIT): origine, commit e cambi in `seeed/LEGGIMI.md`. Il resto del codice riusa i moduli del firmware
 dell'orologio di smart-AI (rete, memoria, aggiornamento, telemetria, formato della voce).
 
 ## Compilare
