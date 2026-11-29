@@ -78,6 +78,10 @@ CONFIG_SSCMA_ALLOC_SMALL_SHORTTERM_MEM_EXTERNALLY=y
 # ---- LVGL 8.4 (valori del firmware di fabbrica, piu' i caratteri che usa main.c) ----
 CONFIG_LV_COLOR_16_SWAP=y
 CONFIG_LV_MEM_CUSTOM=y
+# Gli oggetti di LVGL nella PSRAM, come sull'orologio (29/11/2026): con ALWAYSINTERNAL=1024 malloc() li metterebbe nella
+# memoria interna (quasi tutti sotto 1 KB). L'intestazione nostra seeed/lvgl/lv_mem_psram.h sostituisce malloc e realloc
+# di LVGL con heap_caps_malloc e heap_caps_realloc sulla PSRAM (seeed/LEGGIMI.md).
+CONFIG_LV_MEM_CUSTOM_INCLUDE="lv_mem_psram.h"
 CONFIG_LV_MEM_BUF_MAX_NUM=32
 CONFIG_LV_FONT_MONTSERRAT_14=y
 CONFIG_LV_FONT_MONTSERRAT_16=y

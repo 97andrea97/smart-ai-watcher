@@ -24,7 +24,10 @@ il manifesto. Qui:
   contenuto di `demos/` ed `examples/` tranne `lv_demos.h` e `lv_examples.h`. Le due cartelle restano perche'
   `env_support/cmake/esp.cmake` le dichiara fra le cartelle degli header (una cartella mancante ferma la compilazione).
   Con `CONFIG_LV_BUILD_EXAMPLES=n` e le demo spente non c'e' sorgente da compilare li' dentro;
-- tolto `.component_hash`, che descriveva il pacchetto del registro e non questa copia.
+- tolto `.component_hash`, che descriveva il pacchetto del registro e non questa copia;
+- **aggiunto `lv_mem_psram.h`** (29/11/2026, nostro): e' l'intestazione di `CONFIG_LV_MEM_CUSTOM_INCLUDE`
+  (`sdkconfig.defaults`) e porta la memoria di LVGL nella PSRAM (heap_caps_malloc e heap_caps_realloc al posto di malloc e
+  realloc), come sull'orologio. Nessun file di LVGL e' cambiato: lo include solo `src/misc/lv_mem.c`.
 
 ## Perche' la copia locale e non il registro
 
