@@ -530,7 +530,7 @@ static void orecchio(void *arg)
         voce_campioni_pronti = 0;
         __sync_synchronize();
         posto.pieno = true;   // da qui `parla` puo' gia' mandare i pezzi pronti
-        // Nessuna luce mentre si parla (Andrea, 29/11/2026: "non voglio proprio che ci sia una luce").
+        // Nessuna luce mentre si parla (29/11/2026: nemmeno quella blu tenue).
         bsp_rgb_set(0, 0, 0);
         long n = voce_registra(pcm, max, continua_registrazione);
         xSemaphoreGive(codec_libero);
