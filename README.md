@@ -8,17 +8,49 @@ ponte cieco); il ponte dice al PC quale dispositivo ha mandato la busta, e ognun
 Nel codice non c'e' nessun segreto ne' indirizzo: wifi, indirizzo del ponte, gettone e chiave li scrive l'app smart-AI col
 cavo, e restano nella memoria del Watcher.
 
-## Giro 1: cosa fa
+## Cosa fa (giro 2: la stessa interfaccia dell'orologio)
 
-- All'avvio: "smart-AI", la versione del firmware, la riga di stato (wifi, PC, aperto o chiuso, batteria).
-- **Tieni premuta la rotella** e parla; rilascia e il messaggio parte (a pezzi mentre parli). Poi la risposta a schermo e,
-  se il suono e' acceso, letta dall'altoparlante. **Gira la rotella** per scorrere il testo.
-- **Un clic**: riascolta l'ultima risposta; se non ce n'e', chiede al PC il riepilogo dell'assistente e lo mostra.
-- **Due clic**: menu (Aggiorna, Suono acceso/spento, Spegni, Chiudi); si sceglie girando e si conferma con un clic.
-- **Sblocco**: il primo messaggio del giorno comincia con la frase di sblocco; il PC sblocca fino a mezzanotte.
-- **Spegnere**: menu > Spegni, col cavo staccato (col cavo collegato l'alimentazione resta e lo schermo lo dice). Tenere
-  premuta la rotella non spegne niente: il firmware usa la pressione lunga solo per registrare.
-- Ogni passo lascia una riga nella fascia gialla, anche quando riesce; un errore dice la fase e il codice.
+Le scelte e l'interfaccia sono quelle del firmware dell'orologio (`orologio/main/main.c`), adattate allo schermo tondo:
+tutto cio' che si legge o si tocca sta nel rettangolo centrale da 300 px, dentro il cerchio.
+
+- **In alto**: batteria, wifi e PC (la batteria in rosso sotto il 20% senza cavo), l'ora; a sinistra la rotella delle
+  **Impostazioni** (solo da sbloccato), a destra il **Wifi** (sempre). Sotto, la fascia con cio' che il Watcher sta facendo.
+- **Tieni premuta la rotella** e parla (anche a schermo spento e da bloccato); rilascia e il messaggio parte (a pezzi mentre
+  parli). Nessuna luce mentre si parla.
+- **Schermata dell'assistente** (da sbloccato): FATTO, A LAVORO, IN CODA, DOMANDE coi colori dell'app, conteggi, voci come
+  righe (codice e parole chiave; un tocco apre il contesto), "+N", **Letto** (tutto o una voce). Sopra, le richieste di
+  approvazione; sotto il messaggio **Ripeti, Pausa, Velocizza** (1, 1,25, 1,5, 2, salvata). Si aggiorna da sola ogni 30 s a
+  schermo acceso; dopo 4 s in vista conta come vista.
+- **Risposta**: nel pannello sopra la schermata, con i tempi in cima, Ripeti/Pausa/Velocizza e Chiudi.
+- **Suono** (Impostazioni): **Volume** legge da solo risposte e punti nuovi; **Luce** (di partenza) accende una luce tenue
+  verde acqua finche' non li hai visti, e si ascolta con Ripeti; **Silenzioso** niente, solo Ripeti.
+- **Consumo** (Impostazioni): **Risparmio** (di partenza) a schermo spento non chiama mai il PC da solo, nemmeno la
+  telemetria; **In ascolto** chiede le richieste di approvazione ogni 30 s.
+- **Schermo**: si spegne dopo 30 s (luce a zero, pannello spento, nessun ridisegno); lo riaccendono solo un clic o un giro
+  della rotella, o un tocco. Eccezioni come l'orologio: "Ti ascolto" mentre registra e una richiesta di approvazione nuova
+  in In ascolto. Un clic a schermo acceso lo spegne (come PWR dell'orologio).
+- **Sblocco**: col gesto sulla griglia 3x3 dello schermo di blocco, oppure col primo messaggio del giorno che comincia con
+  la frase; il PC sblocca fino a mezzanotte. Un rifiuto dice solo "Errore, ripetere".
+- **Batteria**: sotto il 20% una scritta e un lampo ambra (una volta per discesa); al 10% per 3 letture di fila, senza cavo,
+  con la tensione non sopra 3,8 V, mai nel primo minuto ne' durante un aggiornamento, si spegne da solo.
+- **Wifi**: le reti salvate (un tocco le prova), "Cerca nuove", password con la tastiera 7x6 a quattro pagine (solo ASCII).
+- **Spegnere**: Impostazioni > Spegni, col cavo staccato (col cavo collegato l'alimentazione resta e lo schermo lo dice).
+- Ogni passo lascia una riga nella fascia, anche quando riesce; un errore dice la fase e il codice. Se la voce si ferma, la
+  riga sotto la risposta dice perche' (rotella durante lo scarico, prima di suonare, mentre suona, codec occupato) e quante
+  letture della rotella sono fallite; la stessa riga va al PC.
+
+## Differenze dall'orologio (da confermare col proprietario)
+
+| Orologio | Watcher | Perche' |
+|---|---|---|
+| Vibrazione | Luce tenue che resta accesa finche' non si e' visto | il Watcher non ha il motorino |
+| PWR accende e spegne lo schermo | un clic della rotella, o un tocco per accendere | la rotella tenuta registra |
+| PWR tenuto 2,5 s spegne | Impostazioni > Spegni | la rotella tenuta registra; il pacchetto della scheda spegne solo con `bsp_system_shutdown` |
+| Fine carica a 4,1 V | nessun limite | il caricatore del Watcher non si comanda dall'ESP32 (l'espansore ha solo le uscite di stato `CHRG_DET` e `STDBY_DET`) |
+| Pannello a riposo (sleep) | pannello spento (DISPOFF) | il pilota `esp_lcd_spd2010` non ha il riposo |
+| Approvazioni dal secondo approvatore | lato firmware pronto, ma il PC risponde `non_ancora` | la serratura della cassaforte e' solo del dispositivo `orologio`; il Watcher riprova ogni 30 minuti |
+| Suona mentre scarica | prima scarica, poi suona | passo successivo |
+| Tastiera con tasti da 52 x 62 px | tasti da circa 39 x 36 px | il quadrato utile del cerchio e' piu' piccolo |
 
 ## Componenti e licenze
 
@@ -69,7 +101,7 @@ Prima di scrivere, confrontare questi numeri con `flash_args.txt` della release 
 5. Nell'app smart-AI: Impostazioni > Orologio, cavo collegato, abbinare e aggiungere il wifi (solo 2,4 GHz). L'app
    riconosce il Watcher dalla risposta a `info` (`"disp":"watcher"`).
 
-Dopo, gli aggiornamenti arrivano via wifi: menu > Aggiorna, con il Watcher sbloccato. Il programma nuovo parte "in prova" e
+Dopo, gli aggiornamenti arrivano via wifi: Impostazioni > Aggiorna, con il Watcher sbloccato. Il programma nuovo parte "in prova" e
 resta solo se arriva a parlare col PC; altrimenti al riavvio torna il precedente.
 
 Per tornare al firmware di Seeed: riscrivere la copia del punto 1, oppure il firmware di fabbrica che Seeed pubblica.
