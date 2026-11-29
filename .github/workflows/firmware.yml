@@ -45,7 +45,11 @@ jobs:
           # pubblica dei check-run senza chiavi, mentre il registro completo chiede un accesso (29/11/2026).
           if ! idf.py set-target esp32s3 build > build.log 2>&1; then
             tail -n 60 build.log
-            grep -E "error:|Error:|ERROR|CMake Error|undefined reference|No such file" build.log | grep -v "^--" | head -n 40 | cut -c1-900 | while IFS= read -r riga; do echo "::error::$riga"; done
+            # GitHub tiene al massimo 10 annotazioni d'errore per passo: le righe si raggruppano a 8 per annotazione (%0A = a capo).
+            { grep -E "error:|Error:|ERROR|CMake Error|undefined reference|No such file|version solving" build.log || true; } | grep -v "^--" | head -n 72 | cut -c1-600 \
+              | sed -e 's/%/%25/g' | awk '{ g = int((NR - 1) / 8); r[g] = (g in r) ? r[g] "%0A" $0 : $0 } END { for (i = 0; i in r; i++) print "::error::" r[i] }'
+            # La decima annotazione: la fine del registro, per gli errori scritti su piu' righe (CMake, gestore dei componenti).
+            tail -n 14 build.log | cut -c1-300 | sed -e 's/%/%25/g' | awk '{ r = (NR > 1) ? r "%0A" $0 : $0 } END { print "::error::fine del registro:%0A" r }'
             exit 1
           fi
           tail -n 5 build.log
