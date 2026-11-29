@@ -790,7 +790,7 @@ static bool registra_e_manda(char *risposta)
 {
     int16_t *pcm = posto.pcm;
     const size_t max = posto.max;
-    voce_giro_t giro;
+    voce_giro_t giro = { 0 };   // si apre solo se diventa un messaggio (giro_aperto)
     bool flusso = false;
     const size_t pezzo_min = (size_t)VOCE_HZ * VOCE_FLUSSO_MIN_MS / 1000;
     const size_t riserva = (size_t)VOCE_HZ * VOCE_FLUSSO_RISERVA_MS / 1000;
