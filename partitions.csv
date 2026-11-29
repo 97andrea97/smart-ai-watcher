@@ -1,0 +1,21 @@
+# Name,     Type, SubType, Offset, Size, Flags
+# Copia esatta di examples/factory_firmware/partitions.csv di Seeed (commit 8e37f7c): stesse righe, stessi spazi lasciati
+# a ESP-IDF, quindi gli stessi indirizzi del firmware di fabbrica. Calcolati a mano (tabella a 0x8000 di 0x1000, dati
+# allineati a 4 KB, programmi a 64 KB) e da ricontrollare in tabella_partizioni.txt della release:
+#   nvsfactory 0x9000    (200K)  dati di fabbrica del Watcher: NON si scrive mai
+#   nvs        0x3B000   (840K)
+#   otadata    0x10D000  (8K)
+#   phy_init   0x10F000  (4K)
+#   ota_0      0x110000  (12M)
+#   ota_1      0xD10000  (12M)
+#   model      0x1910000 (1M)
+#   storage    0x1A10000 (6080K, fino a 0x2000000 = 32 MB)
+
+nvsfactory, data,   nvs,        ,     200K,
+nvs,        data,   nvs,        ,     840K,
+otadata,    data,   ota,        ,     0x2000,
+phy_init,   data,   phy,        ,     0x1000,
+ota_0,      app,    ota_0,      ,     12M,
+ota_1,      app,    ota_1,      ,     12M,
+model,      data,   spiffs,     ,     1024K,
+storage,    data,   spiffs,     ,     6080K,

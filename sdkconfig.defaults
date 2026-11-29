@@ -1,0 +1,87 @@
+# Configurazione del firmware del SenseCAP Watcher (ESP-IDF v5.2.1).
+# Base: examples/factory_firmware/sdkconfig.defaults di Seeed (commit 8e37f7c), il firmware che sul Watcher funziona con
+# schermo, wifi e audio insieme, senza Bluetooth, riconoscimento vocale, MQTT e file system che qui non servono.
+# Poi le lezioni dell'orologio (LEZIONI_OROLOGIO.md del progetto) che valgono anche qui. Ogni riga dice perche'.
+
+CONFIG_IDF_TARGET="esp32s3"
+
+# ---- memoria flash da 32 MB (come il firmware di fabbrica) ----
+# Flash a 4 linee (QIO) da 32 MB: oltre i 16 MB la cache la vede solo con gli indirizzi a 32 bit, opzione sperimentale di
+# ESP-IDF (bootloader/Kconfig.projbuild v5.2.1: depends on ... IDF_EXPERIMENTAL_FEATURES). Serve: ota_1 comincia a 0xD10000
+# e finisce oltre i 16 MB, e cosi' fa il firmware di fabbrica.
+CONFIG_IDF_EXPERIMENTAL_FEATURES=y
+CONFIG_BOOTLOADER_CACHE_32BIT_ADDR_QUAD_FLASH=y
+CONFIG_ESPTOOLPY_FLASH_MODE_AUTO_DETECT=n
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESPTOOLPY_FLASHSIZE_32MB=y
+# Tabella delle partizioni di fabbrica (partitions.csv): stessi indirizzi, nvsfactory non si tocca.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+
+# ---- processore e PSRAM (come il firmware di fabbrica) ----
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+# malloc() mette nella memoria interna solo le richieste fino a 1 KB, e 256 KB di memoria interna restano a chi la chiede
+# esplicitamente (DMA dello schermo e dell'I2S, wifi). Valori del firmware di fabbrica del Watcher: la lezione dell'orologio
+# ("chi riempie la memoria interna", ALWAYSINTERNAL a 0) qui e' gia' risolta da Seeed in modo suo, e non si cambia.
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=1024
+CONFIG_SPIRAM_MALLOC_RESERVE_INTERNAL=262144
+CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
+# Buffer del wifi e di lwIP nella PSRAM quando si puo' (fabbrica e orologio).
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_FREERTOS_HZ=1000
+CONFIG_ESP_INT_WDT_TIMEOUT_MS=10000
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=10
+CONFIG_ESP_WIFI_RX_BA_WIN=6
+CONFIG_SPI_MASTER_IN_IRAM=y
+
+# ---- console sulla UART0 (GPIO43/44, ponte USB-seriale CH342 sulla presa USB-C in basso, 115200) ----
+# E' il default di ESP-IDF; scritto qui perche' l'abbinamento col cavo passa da li' (seriale.c). Nessuna seconda console.
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+CONFIG_ESP_CONSOLE_UART_BAUDRATE=115200
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+
+# ---- HTTPS verso il ponte e verso GitHub (lezioni dell'orologio) ----
+# Certificati delle autorita' per parlare col ponte e scaricare gli aggiornamenti.
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_FULL=y
+# Buffer delle connessioni sicure nella PSRAM: sull'orologio "mbedtls_ssl_setup returned -0x7F00" senza (anche Seeed lo accende).
+CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+# AES fatto dal processore: sull'orologio l'AES in hardware chiedeva memoria interna per il DMA durante lo scaricamento
+# dell'aggiornamento ("esp-aes: Failed to allocate memory").
+CONFIG_MBEDTLS_HARDWARE_AES=n
+
+# ---- aggiornamento via wifi ----
+# Un programma nuovo parte "in prova": se non si dichiara buono (aggiorna_conferma, alla prima risposta del PC) il riavvio
+# successivo torna a quello vecchio. Il bootloader e' il nostro (si scrive col cavo la prima volta).
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+
+# ---- pacchetto della scheda (valori del firmware di fabbrica) ----
+# Schermo spento all'avvio: la luce si accende dopo la prima schermata (main.c), come la lezione dell'orologio.
+CONFIG_BSP_LCD_DEFAULT_BRIGHTNESS=0
+# Trasferimenti allo schermo a pezzi di 1/16 di schermo e uno per volta: meno memoria interna per il DMA dello SPI.
+CONFIG_BSP_LCD_PANEL_SPI_TRANS_Q_DEPTH=1
+CONFIG_BSP_LCD_SPI_DMA_SIZE_DIV=16
+CONFIG_LVGL_PORT_TASK_PRIORITY=11
+CONFIG_LVGL_PORT_TASK_AFFINITY_CPU1=y
+CONFIG_LVGL_PORT_TASK_STACK_ALLOC_EXTERNAL=y
+CONFIG_LVGL_PORT_TASK_MAX_SLEEP_MS=5
+CONFIG_LVGL_INPUT_DEVICE_SENSITIVITY=20
+# Il chip Himax non si usa (main.c lo lascia spento): i compiti del suo client, se mai partissero, stanno nella PSRAM.
+CONFIG_SSCMA_EVENT_QUEUE_SIZE=1
+CONFIG_SSCMA_PROCESS_TASK_STACK_ALLOC_EXTERNAL=y
+CONFIG_SSCMA_MONITOR_TASK_STACK_ALLOC_EXTERNAL=y
+CONFIG_SSCMA_ALLOC_SMALL_SHORTTERM_MEM_EXTERNALLY=y
+
+# ---- LVGL 8.4 (valori del firmware di fabbrica, piu' i caratteri che usa main.c) ----
+CONFIG_LV_COLOR_16_SWAP=y
+CONFIG_LV_MEM_CUSTOM=y
+CONFIG_LV_MEM_BUF_MAX_NUM=32
+CONFIG_LV_FONT_MONTSERRAT_14=y
+CONFIG_LV_FONT_MONTSERRAT_16=y
+CONFIG_LV_FONT_MONTSERRAT_18=y
+CONFIG_LV_FONT_MONTSERRAT_24=y
+# Niente esempi ne' demo: le loro cartelle sono vuote nella copia (components/LEGGIMI.md).
+CONFIG_LV_BUILD_EXAMPLES=n

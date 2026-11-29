@@ -1,0 +1,17 @@
+## Dipendenze del firmware (ESP-IDF Component Manager). Il pacchetto della scheda e gli altri componenti Seeed sono la copia in
+## components/ (components/LEGGIMI.md), presi con override_path come fa examples/factory_firmware/main/idf_component.yml.
+## Le versioni del registro sono ESATTE (regola 36 di root): una versione senza operatore vale "==".
+dependencies:
+  idf: "==5.2.1"
+  sensecap-watcher:
+    override_path: "../components/sensecap-watcher"
+  # Come il firmware di fabbrica: anche main dichiara i due componenti che l'intestazione del pacchetto include.
+  sscma_client:
+    override_path: "../components/sscma_client"
+  esp_io_expander_pca95xx_16bit:
+    override_path: "../components/esp_io_expander_pca95xx_16bit"
+  # Due dipendenze di secondo livello che i pacchetti del registro chiedono con un intervallo: qui fissate.
+  # cmake_utilities: "0.*" in knob, button, esp_lcd_spd2010, esp_lcd_touch_spd2010; 0.5.3 (24/11/2023) e' l'ultima 0.x.
+  espressif/cmake_utilities: "==0.5.3"
+  # esp_lcd_touch: "^1" in esp_lcd_touch_spd2010 0.0.1; 1.1.2 (12/06/2024) e' quella che chiede esp_lcd_touch_chsc6x di Seeed.
+  espressif/esp_lcd_touch: "==1.1.2"
