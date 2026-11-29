@@ -42,3 +42,26 @@ void memoria_imposta_ultima_rete(const char *ssid);
 // Suono (29/11/2026, giro 1 del Watcher, menu > Suono): true = muto, la risposta resta solo a schermo. Di partenza false.
 bool memoria_muto(void);
 void memoria_imposta_muto(bool si);
+// Modalita' del suono (29/11/2026, come l'orologio, Impostazioni > Suono): come avvisa una risposta o un punto nuovo.
+// Silenzioso: niente luce e niente lettura; Luce (al posto della Vibrazione dell'orologio: il Watcher non ha il motorino):
+// una luce tenue finche' non si e' visto, lettura con Ripeti; Volume: legge da solo (e accende la stessa luce).
+// Stessi numeri dell'orologio: 1 e' la seconda modalita' (Vibrazione la', Luce qui).
+#define MODALITA_SILENZIOSO 0
+#define MODALITA_LUCE       1
+#define MODALITA_VOLUME     2
+int memoria_modalita(void);            // MODALITA_LUCE se non salvata
+void memoria_imposta_modalita(int m);
+// Modalita' di consumo (29/11/2026, come l'orologio): Risparmio = a schermo spento il Watcher non chiama mai il PC da solo;
+// In ascolto = a schermo spento chiede le richieste di approvazione ogni 30 s. Di partenza Risparmio.
+#define CONSUMO_RISPARMIO  0
+#define CONSUMO_IN_ASCOLTO 1
+int memoria_consumo(void);             // CONSUMO_RISPARMIO se non salvata
+void memoria_imposta_consumo(int m);
+// Velocita' della voce letta (tasto Velocizza): un indice in 1, 1,25, 1,5, 2 (main.c VELOCITA_PC), come l'orologio.
+#define VELOCITA_N 4
+int memoria_velocita(void);            // 0 (velocita' 1) se non salvata
+void memoria_imposta_velocita(int v);
+// Segreto dell'approvatore (come l'orologio): 64 esadecimali minuscoli, solo qui. false se non c'e' (o e' rovinato).
+bool memoria_segreto_approva(char hex[65]);
+bool memoria_imposta_segreto_approva(const char *hex);   // false se non scritto
+void memoria_togli_segreto_approva(void);

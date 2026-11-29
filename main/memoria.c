@@ -196,3 +196,86 @@ void memoria_imposta_muto(bool si)
     nvs_commit(h);
     nvs_close(h);
 }
+
+// Modalita' del suono (29/11/2026, come l'orologio): 0 Silenzioso, 1 Luce, 2 Volume (MODALITA_* in memoria.h). Stessa chiave
+// u8 dell'orologio; di partenza Luce. Un valore fuori elenco vale come non salvato.
+int memoria_modalita(void)
+{
+    nvs_handle_t h;
+    uint8_t m = MODALITA_LUCE;
+    if (apri(NVS_READONLY, &h)) { nvs_get_u8(h, "modalita", &m); nvs_close(h); }
+    return m <= MODALITA_VOLUME ? (int)m : MODALITA_LUCE;
+}
+
+void memoria_imposta_modalita(int m)
+{
+    nvs_handle_t h;
+    if (m < MODALITA_SILENZIOSO || m > MODALITA_VOLUME || !apri(NVS_READWRITE, &h)) return;
+    nvs_set_u8(h, "modalita", (uint8_t)m);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+// Modalita' di consumo (come l'orologio): 0 Risparmio, 1 In ascolto. Di partenza Risparmio.
+int memoria_consumo(void)
+{
+    nvs_handle_t h;
+    uint8_t m = CONSUMO_RISPARMIO;
+    if (apri(NVS_READONLY, &h)) { nvs_get_u8(h, "consumo", &m); nvs_close(h); }
+    return m <= CONSUMO_IN_ASCOLTO ? (int)m : CONSUMO_RISPARMIO;
+}
+
+void memoria_imposta_consumo(int m)
+{
+    nvs_handle_t h;
+    if (m < CONSUMO_RISPARMIO || m > CONSUMO_IN_ASCOLTO || !apri(NVS_READWRITE, &h)) return;
+    nvs_set_u8(h, "consumo", (uint8_t)m);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+// Velocita' della voce letta (come l'orologio): indice 0..VELOCITA_N-1 (1, 1,25, 1,5, 2), di partenza 0.
+int memoria_velocita(void)
+{
+    nvs_handle_t h;
+    uint8_t v = 0;
+    if (apri(NVS_READONLY, &h)) { nvs_get_u8(h, "velocita", &v); nvs_close(h); }
+    return v < VELOCITA_N ? (int)v : 0;
+}
+
+void memoria_imposta_velocita(int v)
+{
+    nvs_handle_t h;
+    if (v < 0 || v >= VELOCITA_N || !apri(NVS_READWRITE, &h)) return;
+    nvs_set_u8(h, "velocita", (uint8_t)v);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+// Segreto dell'approvatore (come l'orologio, PROTOCOLLO.md del PC "Approvazioni dall'orologio"): 64 esadecimali minuscoli,
+// generati qui e tenuti solo qui. Si scrive PRIMA di mandarlo al PC; non va mai nel registro ne' sullo schermo.
+bool memoria_segreto_approva(char hex[65])
+{
+    if (!leggi_testo("appr", hex, 65)) { hex[0] = 0; return false; }
+    if (strlen(hex) == 64) return true;
+    memset(hex, 0, 65);
+    return false;
+}
+
+bool memoria_imposta_segreto_approva(const char *hex)
+{
+    nvs_handle_t h;
+    if (strlen(hex) != 64 || !apri(NVS_READWRITE, &h)) return false;
+    bool ok = nvs_set_str(h, "appr", hex) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return ok;
+}
+
+void memoria_togli_segreto_approva(void)
+{
+    nvs_handle_t h;
+    if (!apri(NVS_READWRITE, &h)) return;
+    nvs_erase_key(h, "appr");
+    nvs_commit(h);
+    nvs_close(h);
+}
