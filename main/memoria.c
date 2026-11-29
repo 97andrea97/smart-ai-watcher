@@ -178,24 +178,7 @@ bool memoria_togli_rete(const char *ssid)
     return tolta;
 }
 
-// Suono del Watcher (29/11/2026, giro 1): 0 la risposta si legge dall'altoparlante, 1 muto (solo testo). Una chiave u8 nello
-// stesso spazio; di partenza acceso. Un valore fuori elenco vale come non salvato.
-bool memoria_muto(void)
-{
-    nvs_handle_t h;
-    uint8_t m = 0;
-    if (apri(NVS_READONLY, &h)) { nvs_get_u8(h, "muto", &m); nvs_close(h); }
-    return m == 1;
-}
-
-void memoria_imposta_muto(bool si)
-{
-    nvs_handle_t h;
-    if (!apri(NVS_READWRITE, &h)) return;
-    nvs_set_u8(h, "muto", si ? 1 : 0);
-    nvs_commit(h);
-    nvs_close(h);
-}
+// Il "muto" del giro 1 (chiave "muto") non c'e' piu': lo sostituisce la modalita' del suono (Silenzioso, Luce, Volume).
 
 // Modalita' del suono (29/11/2026, come l'orologio): 0 Silenzioso, 1 Luce, 2 Volume (MODALITA_* in memoria.h). Stessa chiave
 // u8 dell'orologio; di partenza Luce. Un valore fuori elenco vale come non salvato.

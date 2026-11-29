@@ -1,15 +1,26 @@
-// smart-AI, firmware del SenseCAP Watcher W1-A (Seeed), giro 1 (29/11/2026).
+// smart-AI, firmware del SenseCAP Watcher W1-A (Seeed).
 //
-// Cosa fa: schermo con versione e stato; abbinamento col cavo (seriale.c, stessi comandi dell'orologio); wifi e ponte
-// (rete.c, copia di quello dell'orologio); sblocco con la frase detta nel primo messaggio del giorno; rotella tenuta premuta
-// = parla, rilasciata = invia; poi la risposta a schermo e dall'altoparlante; rotella girata = scorre il testo; un clic =
-// riascolta la risposta, o chiede il riepilogo dell'assistente; due clic = menu (Aggiorna, Suono, Spegni, Chiudi).
+// Giro 1 (29/11/2026): schermo con versione e stato; abbinamento col cavo (seriale.c, stessi comandi dell'orologio); wifi e
+// ponte (rete.c, copia di quello dell'orologio); sblocco con la frase detta nel primo messaggio del giorno; rotella tenuta
+// premuta = parla, rilasciata = invia; poi la risposta a schermo e dall'altoparlante.
+// Giro 2 (29/11/2026, "il Watcher allo stesso livello dell'orologio"): la stessa interfaccia del firmware dell'orologio
+// (orologio/main/main.c a 606abbf), adattata allo schermo tondo da 412 px e a cio' che il Watcher ha e non ha:
+// - schermata dell'assistente a quattro sezioni coi colori dell'orologio, voci toccabili, "Letto", Ripeti, Pausa, Velocizza,
+//   e il pannello della risposta sopra;
+// - Impostazioni dal tasto con la rotella in alto a sinistra (Indietro, Suono, Consumo, Aggiorna, Stato, Blocca, Spegni);
+// - al posto della vibrazione (il Watcher non ha il motorino) una luce tenue che resta accesa finche' la risposta o il punto
+//   nuovo non sono stati visti; mai una luce mentre si parla;
+// - schermo spento davvero (luce a zero, pannello spento, LVGL senza ridisegni) e acceso solo da chi usa il Watcher.
+// La rotella: tenuta premuta = parla (anche a schermo spento e da bloccato), un clic = accende o spegne lo schermo (come PWR
+// dell'orologio), girata = scorre cio' che si vede. Il doppio clic non c'e' piu': il menu e' diventato le Impostazioni.
 // Protocollo: PROTOCOLLO.md del PC, lo stesso dell'orologio (il ponte dice al PC quale dispositivo manda la busta).
 // Nessun segreto nel codice: wifi, indirizzo del ponte, gettone e chiave delle buste li scrive l'app col cavo (memoria.c).
 //
-// Base: examples/factory_firmware di Seeed (sequenza d'avvio del pacchetto della scheda) e il firmware dell'orologio di
-// smart-AI (protocollo, voce, aggiornamento). Ogni passo di un percorso lungo lascia una riga sullo schermo anche quando
-// riesce, e gli errori dicono la fase e il codice (LEZIONI_OROLOGIO.md, "Altoparlante muto" e "Leggere il motivo").
+// Lo schermo tondo: tutto cio' che si legge o si tocca sta dentro il cerchio. La zona dei contenuti (schermata
+// dell'assistente, Impostazioni, pannello della risposta) e' un rettangolo di AREA_L x AREA_H da y AREA_Y: a y 346 il
+// cerchio e' largo 312 px, quindi gli angoli in basso restano dentro.
+// Ogni nome di LVGL 8.4, del pacchetto della scheda e di ESP-IDF v5.2.1 e' letto sul sorgente (seeed/lvgl, seeed/
+// sensecap-watcher, esp_lcd_panel_ops.h di v5.2.1).
 
 #include <stdio.h>
 #include <string.h>
@@ -37,82 +48,185 @@
 
 static const char *TAG = "smart-ai";
 
-// ---- misure dello schermo e tempi (assoluti: dipendono dallo schermo tondo da 412 px e dalla mano di chi usa la rotella) ----
-#define LATO              412
+// ---- misure dello schermo e tempi (assolute: dipendono dallo schermo tondo da 412 px e dalla mano di chi lo usa) ----------
 #define LUMINOSITA        80        // percento, scelta nostra da provare (il firmware di fabbrica parte da 50)
-#define SPENTO_DOPO_MS    60000     // schermo spento dopo un minuto senza rotella, registrazione o risposta
-#define DOPPIO_CLIC_MS    400       // due rilasci brevi entro questo tempo = due clic
+// Lo schermo si spegne dopo SCHERMO_SPENTO_DOPO_MS senza tocchi ne' rotella: 30 s come l'orologio (25/11/2026).
+#define SCHERMO_SPENTO_DOPO_MS 30000
 #define PASSO_TASTO_MS    10
 #define TASTO_STABILE     3         // tre letture uguali di fila, come il filtro dell'orologio
 #define PASSO_SCORRI_PX   40        // un passo della rotella sposta il testo di circa due righe
-#define MENU_CHIUSO_DOPO_MS 20000
+#define AREA_L            300
+#define AREA_H            200
+#define AREA_Y            146
+#define FASCIA_MAX_CAR    72        // come l'orologio: una nota piu' lunga va nel pannello, non nella fascia
 #define COLORE_TESTO      0xFFFFFF
+#define COLORE_STATO      0x9AA5B1
 #define COLORE_TENUE      0x9AA5B1
-#define COLORE_FASCIA     0xCDB07A
-#define COLORE_SCELTA     0x1E4B5E
+#define COLORE_BATT_BASSA 0xE06C5A
+#define COLORE_TASTO      0x1E4B5E
+#define COLORE_VOCE       0x1E2A33
 #define TESTO_BLOCCATO    "Bloccato: tieni premuta la rotella\ne di' la frase di sblocco"
 #define TESTO_DA_ABBINARE "Da abbinare: cavo nella presa USB-C sotto,\napp smart-AI > Impostazioni > Orologio"
+// Batteria bassa: sotto questa percentuale, senza cavo, la riga di stato diventa rossa (come l'orologio).
+#define BATTERIA_BASSA_PERCENTO 20
 
 // ---- stato condiviso ------------------------------------------------------------------------------
-static lv_obj_t *l_stato, *l_fascia, *riquadro, *l_testo, *l_aiuto, *menu, *voci_menu[4];
-// di_fondo (29/11/2026): chiesta da sola (riepilogo, visto): se la rete manca non si scrive niente nella fascia.
-typedef struct { char json[96]; bool di_fondo; } richiesta_t;
+static lv_obj_t *l_stato, *l_ora, *l_fascia, *velo;
+// di_fondo: chiesta da sola (punto, visto): se la rete manca non si scrive niente nella fascia. 160: come l'orologio.
+typedef struct { char json[160]; bool di_fondo; } richiesta_t;
 static QueueHandle_t richieste = NULL;     // messaggi JSON da spedire al PC, uno per volta (dialogo)
+static TaskHandle_t compito_veglia = NULL;
 static volatile bool sbloccato = false;
 static volatile int64_t scade_s = 0;       // fino a quando il PC ci considera sbloccati (mezzanotte del PC), secondi dall'epoca
 static volatile int stato_pc = 0;          // 0 non ancora sentito, 1 risponde, 2 non risponde
 static volatile bool schermo_acceso = true;
 static volatile uint32_t ultima_attivita = 0;
-static volatile uint32_t acceso_ms = 0, acceso_dal = 0;   // secondi di schermo acceso, per "batt"
+static volatile uint32_t acceso_ms = 0, acceso_dal = 0;   // millisecondi di schermo acceso, per "batt"
 static batteria_t batt = { -1, -1, false };
 static volatile bool tasto_giu = false;    // la rotella e' premuta (filtrata); la legge chi registra e chi suona
 static volatile int32_t passi_rotella = 0; // giri della rotella non ancora usati (+ destra, - sinistra)
-static volatile bool menu_aperto = false;
-static volatile int voce_menu = 0;
-static volatile uint32_t menu_dal = 0;
-static volatile bool voce_occupata = false;   // la voce lavora: la telemetria aspetta
+static volatile bool voce_occupata = false;   // la voce lavora: la telemetria e il punto aspettano
 static volatile bool audio_in_uso = false;    // si scarica o si suona una risposta: una pressione la ferma (e non e' un clic)
+static volatile bool scarico_in_corso = false;   // si scarica un aggiornamento: lo schermo non si spegne da solo
 // Il codec e' uno solo per microfono e altoparlante: lo tiene chi registra (`orecchio`) o chi suona (`parla`), mai tutti e due.
 static SemaphoreHandle_t codec_libero = NULL;
 static volatile bool ascolta_richiesta = false;
-static volatile bool ascoltabile = false;     // c'e' una risposta con la voce pronta sul PC (id_voce)
+static volatile bool ascoltabile = false;     // la risposta mostrata ha la voce pronta sul PC (id_voce): Ripeti funziona
 static volatile int32_t ascolto_s = -1;       // secondi della registrazione in corso, -1 = nessuna
 static TaskHandle_t compito_orecchio = NULL;
+// Richieste a veglia (dai tocchi e dalla rotella): accendere o spegnere lo schermo, spegnere il Watcher. Le fa veglia, che
+// puo' tenere il blocco di LVGL per un ridisegno intero (una callback di LVGL non puo').
+static volatile bool sveglia_chiesta = false, buio_chiesto = false, spegni_chiesto = false;
+// Modalita' (memoria.h): la scrive il compito di LVGL (Impostazioni), la leggono la voce e il dialogo.
+static volatile int modalita = MODALITA_LUCE;
+static volatile int consumo = CONSUMO_RISPARMIO;
+static volatile int velocita = 0;
+static volatile bool in_impostazioni = false;
+static lv_obj_t *assistente = NULL, *impostazioni = NULL, *tasto_ingranaggio = NULL;
+static lv_obj_t *tasto_modalita_testo = NULL, *tasto_consumo_testo = NULL;
+// Pannello della risposta: l'ultima risposta (testo_voce) con in cima la riga dei suoi tempi, scorrevole, con Chiudi. Sta
+// sopra la schermata dell'assistente, come sull'orologio.
+static lv_obj_t *pannello_voce = NULL, *testo_voce = NULL, *etichetta_tempi = NULL;
+static size_t schermo_base = 0;     // lunghezza della risposta, prima delle righe sulla voce
+static volatile bool punto_da_chiedere = false;
+static volatile bool leggendo = false;
+static volatile uint32_t pausa_dal = 0;
+static volatile bool ferma_ascolto = false;   // Chiudi o Ripeti fermano la lettura in corso
 
 static uint32_t adesso_ms(void) { return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS); }
 
-// ---- schermata dell'assistente (29/11/2026, come l'orologio: PROTOCOLLO.md del PC, "Assistente principale") --------------
-// Due viste nello stesso riquadro: il riepilogo dell'assistente (la schermata principale) e la risposta a un messaggio appena
-// mandato. Il riepilogo si chiede da solo: allo sblocco, al risveglio con la rotella, e ogni PUNTO_OGNI_MS a schermo acceso;
-// si ridisegna solo se e' cambiato. Dopo PUNTO_VISTO_MS in vista si dice al PC che e' stato visto (come il telefono).
-#define PUNTO_OGNI_MS  30000   // ASSOLUTO, lo stesso dell'orologio: l'attesa piu' lunga per vedere da solo un lavoro finito
-#define PUNTO_VISTO_MS 4000    // lo stesso tempo del telefono e dell'orologio
-typedef enum { VISTA_PUNTO = 0, VISTA_RISPOSTA } vista_t;
-static volatile vista_t vista = VISTA_PUNTO;
-static volatile bool punto_da_chiedere = false;
-static volatile uint32_t punto_chiesto_ms = 0;
-static volatile uint32_t punto_mostrato_ms = 0;   // da quando il riepilogo e' in vista a schermo acceso (0 = no)
-static volatile bool punto_visto_mandato = false;
-static volatile bool punto_audio = false;         // il PC ha la voce del riepilogo
-static volatile bool punto_ascolta_richiesta = false;   // un clic sulla schermata dell'assistente: leggerla a voce
-static char punto_id[40];                          // l'id del riepilogo a schermo ("" = nessuno)
-static uint32_t punto_impronta = 0;                // del testo a schermo: un riepilogo uguale non si ridisegna
+static void sveglia_veglia(void) { if (compito_veglia) xTaskNotifyGive(compito_veglia); }
 
-// ---- schermo ---------------------------------------------------------------------------------------
+// ---- luce (29/11/2026, al posto della vibrazione dell'orologio) -------------------------------------------------------
+// Richiesta del proprietario: "nessuna luce mentre parlo; una luce va bene solo quando ricevo una risposta o un avviso".
+// La luce si accende per un motivo (bit di `luce`) e resta accesa finche' quel motivo non e' stato visto:
+// - LUCE_RISPOSTA: una risposta nuova, in Luce e in Volume; si spegne quando il pannello della risposta resta PUNTO_VISTO_MS
+//   sullo schermo acceso, quando la risposta e' stata ascoltata fino in fondo, o con Chiudi;
+// - LUCE_PUNTO: un punto nuovo dell'assistente con la voce, in Luce e in Volume; si spegne col "visto" (lo stesso del PC),
+//   con la lettura del punto o con Letto.
+// Un lampo (lampo_fino) e' un segno breve: la scelta di una modalita' e, una volta per discesa, la batteria bassa.
+// Mai durante la registrazione (rotella giu' o "Ti ascolto"): la luce la decide solo il compito `comandi`, ogni 10 ms.
+// Colori tenui e calmi, mai rossi: verde acqua per gli avvisi, ambra per la batteria. Valori 0-255 del WS2812, bassi apposta
+// (scelta nostra da provare al buio: deve vedersi senza illuminare la stanza).
+#define LUCE_RISPOSTA 1u
+#define LUCE_PUNTO    2u
+#define LUCE_AVVISO_R 0
+#define LUCE_AVVISO_G 10
+#define LUCE_AVVISO_B 7
+#define LUCE_BATTERIA_R 12
+#define LUCE_BATTERIA_G 6
+#define LUCE_BATTERIA_B 0
+#define LAMPO_MS 1200
+static volatile uint32_t luce = 0;
+static volatile uint32_t lampo_fino = 0;      // 0 = nessun lampo
+static volatile bool lampo_batteria = false;  // il lampo in corso e' quello della batteria (ambra)
 
-static void accendi_schermo(void)
+static void luce_accendi(uint32_t motivo)
+{
+    if (modalita == MODALITA_SILENZIOSO) return;
+    __atomic_or_fetch(&luce, motivo, __ATOMIC_RELAXED);
+}
+
+static void luce_spegni(uint32_t motivo) { __atomic_and_fetch(&luce, ~motivo, __ATOMIC_RELAXED); }
+
+static void lampo(bool batteria)
+{
+    lampo_batteria = batteria;
+    lampo_fino = (adesso_ms() + LAMPO_MS) | 1;
+}
+
+// ---- schermo (le funzioni *_bloccato vanno chiamate con il blocco di LVGL preso) --------------------
+
+static void visibile(lv_obj_t *o, bool si)
+{
+    if (!o) return;
+    if (si) lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+}
+
+static bool in_vista(lv_obj_t *o) { return o && !lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN); }
+
+// Riga di stato (batteria, wifi, PC), ora, e cosa si vede (come aggiorna_bloccato dell'orologio).
+static void aggiorna_bloccato(void)
+{
+    const char *w;
+    switch (rete_fase()) {
+        case RETE_COLLEGATA: w = "wifi ok"; break;
+        case RETE_IN_COLLEGAMENTO: w = "wifi..."; break;
+        case RETE_NESSUNA_SALVATA: w = "nessun wifi"; break;
+        default: w = "wifi spento"; break;
+    }
+    const char *p = stato_pc == 1 ? "PC ok" : stato_pc == 2 ? "PC no" : "PC ?";
+    char b[16] = "--%";
+    if (batt.percento >= 0) snprintf(b, sizeof b, "%d%%%s", batt.percento, batt.cavo ? "+" : "");
+    lv_label_set_text_fmt(l_stato, "%s   %s   %s", b, w, p);
+    const bool bassa = batt.percento >= 0 && batt.percento <= BATTERIA_BASSA_PERCENTO && !batt.cavo;
+    lv_obj_set_style_text_color(l_stato, lv_color_hex(bassa ? COLORE_BATT_BASSA : COLORE_STATO), 0);
+    const time_t adesso = time(NULL);
+    struct tm t;
+    localtime_r(&adesso, &t);
+    if (t.tm_year + 1900 >= 2025) lv_label_set_text_fmt(l_ora, "%02d:%02d", t.tm_hour, t.tm_min);
+    else lv_label_set_text(l_ora, "--:--");   // ora non ancora presa dal wifi
+    const bool abbinato = memoria_abbinato();
+    if (!(abbinato && sbloccato)) in_impostazioni = false;   // bloccato: le Impostazioni si chiudono con lo schermo
+    visibile(assistente, abbinato && sbloccato && !in_impostazioni);
+    visibile(impostazioni, abbinato && sbloccato && in_impostazioni);
+    visibile(tasto_ingranaggio, abbinato && sbloccato && !in_impostazioni);   // dentro c'e' Indietro
+    if (!(abbinato && sbloccato)) visibile(pannello_voce, false);
+}
+
+// Schermo spento davvero (come l'orologio dal 29/11/2026): luce a zero, pannello spento (esp_lcd_panel_disp_on_off: il
+// pilota esp_lcd_spd2010 non ha il riposo, disp_sleep, e risponderebbe ESP_ERR_NOT_SUPPORTED; DISPOFF e' quello che offre)
+// e LVGL senza ridisegni (lv_disp_enable_invalidation, lv_disp.h di LVGL 8.4: le etichette cambiano solo in memoria).
+// Riaccendendo: pannello acceso, riga di stato aggiornata, tutto ridisegnato (lv_refr_now) e solo dopo la luce, cosi' non si
+// vede l'immagine vecchia. Il velo (sopra tutto, in lv_layer_top) assorbe i tocchi a schermo spento: un tocco riaccende e
+// basta, senza arrivare ai tasti sotto. Il comando al pannello aspetta da solo i trasferimenti in corso (esp_lcd, SPI).
+static void accendi_bloccato(void)
 {
     ultima_attivita = adesso_ms();
+    lv_disp_trig_activity(NULL);
     if (schermo_acceso) return;
+    esp_lcd_panel_handle_t pannello = bsp_lcd_get_panel_handle();
+    if (pannello && esp_lcd_panel_disp_on_off(pannello, true) != ESP_OK) ESP_LOGW(TAG, "pannello: accensione non riuscita");
+    lv_disp_enable_invalidation(NULL, true);
+    lv_obj_add_flag(velo, LV_OBJ_FLAG_HIDDEN);
+    aggiorna_bloccato();                      // ora e batteria di adesso, non di quando si e' spento
+    lv_obj_invalidate(lv_scr_act());
+    lv_refr_now(NULL);
     bsp_lcd_brightness_set(LUMINOSITA);
     acceso_dal = adesso_ms();
     schermo_acceso = true;
+    punto_da_chiedere = true;   // la schermata dell'assistente si aggiorna appena lo schermo si riaccende
 }
 
-static void spegni_schermo(void)
+static void spegni_bloccato(void)
 {
     if (!schermo_acceso) return;
+    lv_obj_clear_flag(velo, LV_OBJ_FLAG_HIDDEN);
     bsp_lcd_brightness_set(0);
+    lv_disp_enable_invalidation(NULL, false);
+    esp_lcd_panel_handle_t pannello = bsp_lcd_get_panel_handle();
+    if (pannello && esp_lcd_panel_disp_on_off(pannello, false) != ESP_OK) ESP_LOGW(TAG, "pannello: spegnimento non riuscito");
     acceso_ms += adesso_ms() - acceso_dal;
     schermo_acceso = false;
 }
@@ -124,13 +238,8 @@ static uint32_t secondi_acceso(void)
     return ms / 1000;
 }
 
-static void visibile(lv_obj_t *o, bool si)
-{
-    if (si) lv_obj_clear_flag(o, LV_OBJ_FLAG_HIDDEN);
-    else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
-}
-
-// La fascia: due righe sopra il testo, con cio' che il Watcher sta facendo o l'ultimo errore. Non riaccende lo schermo.
+// La fascia: due righe sopra la zona dei contenuti, con cio' che il Watcher sta facendo o l'ultimo errore. Non riaccende lo
+// schermo (a schermo spento il testo cambia solo in memoria e si vede alla prossima accensione).
 __attribute__((noinline)) static void fascia(const char *testo)
 {
     lvgl_port_lock(0);
@@ -143,32 +252,6 @@ static void errore(const char *origine, const char *testo)
 {
     telemetria_errore(origine, testo);
     fascia(testo);
-}
-
-// Il testo grande (risposta, riepilogo): torna in cima e riaccende lo schermo.
-static void mostra_testo(const char *testo)
-{
-    lvgl_port_lock(0);
-    lv_label_set_text(l_testo, testo);
-    lv_obj_scroll_to_y(riquadro, 0, LV_ANIM_OFF);
-    lvgl_port_unlock();
-    accendi_schermo();
-}
-
-// Riga di stato: wifi, PC, sblocco, batteria. Col blocco di LVGL preso.
-static void riga_stato_bloccato(void)
-{
-    const char *w;
-    switch (rete_fase()) {
-        case RETE_COLLEGATA: w = "wifi ok"; break;
-        case RETE_IN_COLLEGAMENTO: w = "wifi..."; break;
-        case RETE_NESSUNA_SALVATA: w = "nessun wifi"; break;
-        default: w = "wifi spento"; break;
-    }
-    const char *p = stato_pc == 1 ? "PC ok" : stato_pc == 2 ? "PC no" : "PC ?";
-    char b[16] = "--%";
-    if (batt.percento >= 0) snprintf(b, sizeof b, "%d%%%s", batt.percento, batt.cavo ? "+" : "");
-    lv_label_set_text_fmt(l_stato, "%s  %s  %s  %s", w, p, sbloccato ? "aperto" : "chiuso", b);
 }
 
 static void segna_pc(ponte_esito_t e)
@@ -188,100 +271,53 @@ static lv_obj_t *etichetta(lv_obj_t *genitore, const lv_font_t *f, uint32_t colo
     return l;
 }
 
-static const char *const NOMI_MENU[4] = { "Aggiorna", "Suono", "Spegni", "Chiudi" };
-
-// Col blocco di LVGL preso.
-static void disegna_menu_bloccato(void)
+// Il pannello della risposta. `apri`: lo mostra (risposta arrivata) e torna in cima; a schermo spento si apre in memoria e
+// lo schermo NON si riaccende (come l'orologio: la risposta si vede alla prossima accensione). Senza, cambia solo il testo.
+static void mostra_voce(const char *testo, bool apri)
 {
-    for (int i = 0; i < 4; i++) {
-        if (i == 1) lv_label_set_text_fmt(voci_menu[i], "Suono: %s", memoria_muto() ? "spento" : "acceso");
-        else lv_label_set_text(voci_menu[i], NOMI_MENU[i]);
-        lv_obj_set_style_bg_opa(voci_menu[i], i == voce_menu ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    lvgl_port_lock(0);
+    lv_label_set_text(testo_voce, testo);
+    if (apri) {
+        visibile(pannello_voce, true);
+        lv_obj_scroll_to_y(pannello_voce, 0, LV_ANIM_OFF);
     }
-    visibile(menu, menu_aperto);
+    lvgl_port_unlock();
 }
 
-// Lo schermo tondo da 412 px: tutto sta in un quadrato centrale di circa 300 px (oltre, gli angoli sono fuori dal cerchio).
-static void disegna(void)
+// Lo sblocco e' riuscito (frase, o il PC dice che e' gia' sbloccato): da qui lo schermo e' quello dell'assistente, subito.
+// Da un compito, mai da una callback di LVGL.
+static void sblocco_riuscito(void)
 {
-    lv_obj_t *s = lv_scr_act();
-    lv_obj_set_style_bg_color(s, lv_color_hex(0x000000), 0);
-    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, 0);
-    lv_obj_clear_flag(s, LV_OBJ_FLAG_SCROLLABLE);
-
-    lv_label_set_text(etichetta(s, &lv_font_montserrat_24, COLORE_TESTO, 220, 34), "smart-AI");
-    lv_label_set_text_fmt(etichetta(s, &lv_font_montserrat_14, COLORE_TENUE, 220, 64), "Watcher, firmware %.12s",
-                          esp_app_get_description()->version);
-    l_stato = etichetta(s, &lv_font_montserrat_16, COLORE_TENUE, 330, 86);
-    l_fascia = etichetta(s, &lv_font_montserrat_16, COLORE_FASCIA, 340, 112);
-    lv_label_set_long_mode(l_fascia, LV_LABEL_LONG_DOT);
-    lv_obj_set_height(l_fascia, 44);   // due righe del carattere da 16 px; un testo piu' lungo finisce con "..."
-
-    riquadro = lv_obj_create(s);
-    lv_obj_remove_style_all(riquadro);
-    lv_obj_set_size(riquadro, 320, 190);
-    lv_obj_align(riquadro, LV_ALIGN_TOP_MID, 0, 162);
-    lv_obj_set_scroll_dir(riquadro, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(riquadro, LV_SCROLLBAR_MODE_AUTO);
-    l_testo = lv_label_create(riquadro);
-    lv_obj_set_width(l_testo, 310);
-    lv_label_set_long_mode(l_testo, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_font(l_testo, &lv_font_montserrat_18, 0);
-    lv_obj_set_style_text_color(l_testo, lv_color_hex(COLORE_TESTO), 0);
-    lv_label_set_text(l_testo, "");
-
-    l_aiuto = etichetta(s, &lv_font_montserrat_14, COLORE_TENUE, 240, 360);
-    lv_label_set_text(l_aiuto, "tieni premuto: parla\nclic: ascolta, due clic: menu");
-
-    menu = lv_obj_create(s);
-    lv_obj_remove_style_all(menu);
-    lv_obj_set_size(menu, 290, 230);
-    lv_obj_center(menu);
-    lv_obj_set_style_bg_color(menu, lv_color_hex(0x101820), 0);
-    lv_obj_set_style_bg_opa(menu, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(menu, 24, 0);
-    lv_obj_clear_flag(menu, LV_OBJ_FLAG_SCROLLABLE);
-    for (int i = 0; i < 4; i++) {
-        lv_obj_t *v = lv_label_create(menu);
-        lv_obj_set_width(v, 240);
-        lv_obj_set_style_text_align(v, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_set_style_text_font(v, &lv_font_montserrat_24, 0);
-        lv_obj_set_style_text_color(v, lv_color_hex(COLORE_TESTO), 0);
-        lv_obj_set_style_bg_color(v, lv_color_hex(COLORE_SCELTA), 0);
-        lv_obj_set_style_radius(v, 14, 0);
-        lv_obj_set_style_pad_all(v, 8, 0);
-        lv_obj_align(v, LV_ALIGN_TOP_MID, 0, 14 + 52 * i);
-        voci_menu[i] = v;
-    }
-    menu_aperto = false;
-    disegna_menu_bloccato();
-
-    riga_stato_bloccato();
-    lv_label_set_text(l_fascia, memoria_abbinato() ? "Avvio..." : TESTO_DA_ABBINARE);
+    sbloccato = true;
+    punto_da_chiedere = true;
+    lvgl_port_lock(0);
+    aggiorna_bloccato();
+    lvgl_port_unlock();
 }
 
-// Dopo abbina e wifi dal cavo (seriale.c, fuori dal compito di LVGL).
 static void cambiato_dal_cavo(void)
 {
     lvgl_port_lock(0);
-    riga_stato_bloccato();
+    aggiorna_bloccato();
     lv_label_set_text(l_fascia, memoria_abbinato() ? "Abbinato o wifi cambiato: riavvio in arrivo" : TESTO_DA_ABBINARE);
     lvgl_port_unlock();
 }
 
+// true se il messaggio e' in coda. La copia sulla pila si azzera sempre (come l'orologio).
 static bool spedisci_come(const char *json, bool di_fondo)
 {
     richiesta_t r;
     strncpy(r.json, json, sizeof r.json - 1);
     r.json[sizeof r.json - 1] = 0;
     r.di_fondo = di_fondo;
-    return xQueueSend(richieste, &r, 0) == pdTRUE;
+    const bool ok = xQueueSend(richieste, &r, 0) == pdTRUE;
+    memset(r.json, 0, sizeof r.json);
+    return ok;
 }
 
 static bool spedisci(const char *json) { return spedisci_come(json, false); }
 
 // Aggiunge "batt" a un messaggio per il PC (`json` finisce con '}'), in `fuori` (PROTOCOLLO.md del PC, "Batteria").
-// Se la batteria non e' ancora stata letta, o non c'e' posto, torna il messaggio com'era.
 #define RICHIESTA_CON_BATTERIA 256
 static const char *con_batteria(const char *json, char *fuori, size_t cap)
 {
@@ -293,6 +329,539 @@ static const char *con_batteria(const char *json, char *fuori, size_t cap)
                      esp_app_get_description()->version);
     if (k < 0 || (size_t)k >= cap) return json;
     return fuori;
+}
+
+// ---- Ripeti, Pausa, Velocizza (come l'orologio) -------------------------------------------------------------------
+// Due file uguali di tre tasti: sotto il punto della schermata dell'assistente (QUALE_PUNTO) e sotto la risposta nel pannello
+// (QUALE_RISPOSTA). Ripeti legge da capo, anche da fermo; se sta leggendo ferma la lettura e ne chiede una nuova. Pausa ferma
+// e riprende la lettura in corso (voce_in_pausa, voce.c); da fermo e' spento. Velocizza passa a giro per VELOCITA_PC.
+// Alti 44 px (un dito). Le callback girano nel compito di LVGL col blocco preso.
+#define QUALE_PUNTO    0
+#define QUALE_RISPOSTA 1
+#define PAUSA_MAX_MS (2 * 60 * 1000)   // come l'orologio: oltre, la lettura si chiude
+static const char *const VELOCITA_PC[VELOCITA_N] = { "1", "1.25", "1.5", "2" };          // il campo "v" di voce_audio
+static const char *const VELOCITA_SCRITTA[VELOCITA_N] = { "1x", "1,25x", "1,5x", "2x" };
+typedef struct { lv_obj_t *ripeti, *pausa, *pausa_testo, *veloce_testo; } tasti_voce_t;
+static tasti_voce_t tasti_voce[2];
+static volatile bool punto_ascolta_richiesta = false;   // la voce del punto, chiesta a `parla`
+static char punto_id_ascolta[33];
+
+static void abilita(lv_obj_t *o, bool si)
+{
+    if (!o) return;
+    if (si) lv_obj_clear_state(o, LV_STATE_DISABLED);
+    else lv_obj_add_state(o, LV_STATE_DISABLED);
+}
+
+static void aggiorna_tasti_voce_bloccato(void)
+{
+    for (int q = 0; q < 2; q++) {
+        tasti_voce_t *t = &tasti_voce[q];
+        if (!t->pausa) continue;
+        abilita(t->pausa, leggendo);
+        lv_label_set_text(t->pausa_testo, leggendo && voce_in_pausa ? "Riprendi" : "Pausa");
+        lv_label_set_text(t->veloce_testo, VELOCITA_SCRITTA[velocita]);
+    }
+}
+
+static bool punto_ha_voce(void);   // dalla schermata dell'assistente, piu' sotto
+
+static void tocco_ripeti(lv_event_t *e)
+{
+    const int q = (int)(intptr_t)lv_event_get_user_data(e);
+    if (q == QUALE_PUNTO) {
+        if (!punto_ha_voce()) return;
+        punto_ascolta_richiesta = true;
+    } else {
+        if (!ascoltabile) return;
+        ascolta_richiesta = true;
+    }
+    if (leggendo) { voce_in_pausa = false; pausa_dal = 0; ferma_ascolto = true; }   // da capo: la lettura in corso si chiude
+}
+
+static void tocco_pausa(lv_event_t *e)
+{
+    (void)e;
+    if (!leggendo) return;
+    voce_in_pausa = !voce_in_pausa;
+    pausa_dal = voce_in_pausa ? (adesso_ms() | 1) : 0;
+    aggiorna_tasti_voce_bloccato();
+}
+
+static void tocco_velocita(lv_event_t *e)
+{
+    (void)e;
+    velocita = (velocita + 1) % VELOCITA_N;
+    memoria_imposta_velocita(velocita);
+    aggiorna_tasti_voce_bloccato();
+}
+
+// Un tasto rotondo con la scritta bianca (il tema di LVGL la farebbe del colore del testo del tema).
+static lv_obj_t *tasto(lv_obj_t *genitore, const char *testo, lv_event_cb_t cb, int dato, int l, int h, const lv_font_t *f,
+                       lv_obj_t **scritta)
+{
+    lv_obj_t *b = lv_btn_create(genitore);
+    lv_obj_set_size(b, l, h);
+    lv_obj_set_style_radius(b, h / 2, 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(COLORE_TASTO), 0);
+    lv_obj_set_style_opa(b, LV_OPA_40, LV_STATE_DISABLED);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, (void *)(intptr_t)dato);
+    lv_obj_t *s = lv_label_create(b);
+    lv_label_set_text(s, testo);
+    lv_obj_set_style_text_font(s, f, 0);
+    lv_obj_set_style_text_color(s, lv_color_hex(COLORE_TESTO), 0);
+    lv_obj_center(s);
+    if (scritta) *scritta = s;
+    return b;
+}
+
+// Un contenitore senza stile del tema, largo quanto il genitore, che non si tocca e non scorre.
+static lv_obj_t *fila(lv_obj_t *genitore, lv_flex_flow_t verso)
+{
+    lv_obj_t *f = lv_obj_create(genitore);
+    lv_obj_remove_style_all(f);
+    lv_obj_set_size(f, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(f, verso);
+    lv_obj_clear_flag(f, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(f, LV_OBJ_FLAG_SCROLLABLE);
+    return f;
+}
+
+static void crea_tasti_voce(lv_obj_t *genitore, int q)
+{
+    tasti_voce_t *t = &tasti_voce[q];
+    lv_obj_t *f = fila(genitore, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(f, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    t->ripeti = tasto(f, "Ripeti", tocco_ripeti, q, 92, 44, &lv_font_montserrat_16, NULL);
+    t->pausa = tasto(f, "Pausa", tocco_pausa, q, 92, 44, &lv_font_montserrat_16, &t->pausa_testo);
+    tasto(f, VELOCITA_SCRITTA[velocita], tocco_velocita, q, 92, 44, &lv_font_montserrat_16, &t->veloce_testo);
+    abilita(t->ripeti, false);
+    abilita(t->pausa, false);
+}
+
+// Inizio e fine di una lettura (dal compito `parla`): i tasti cambiano stato, la pausa si azzera.
+static void lettura(bool inizio)
+{
+    leggendo = inizio;
+    voce_in_pausa = false;
+    pausa_dal = 0;
+    lvgl_port_lock(0);
+    aggiorna_tasti_voce_bloccato();
+    lvgl_port_unlock();
+}
+
+// ---- Impostazioni (come l'orologio) -----------------------------------------------------------------------------
+// Indietro, Suono, Consumo, Aggiorna, Stato, Blocca, Spegni in una lista che scorre, creata una volta e nascosta (nessun
+// oggetto nuovo a runtime). Si apre dal tasto con la rotella in alto a sinistra e si chiude da sola quando il Watcher si
+// blocca. Spegni (eccezione rispetto all'orologio, che si spegne con PWR tenuto): sul Watcher la rotella tenuta registra.
+
+static const char *nome_modalita(int k)
+{
+    return k == MODALITA_SILENZIOSO ? "Silenzioso" : k == MODALITA_VOLUME ? "Volume" : "Luce";
+}
+
+static const char *nome_consumo(int k) { return k == CONSUMO_IN_ASCOLTO ? "In ascolto" : "Risparmio"; }
+
+// Il segno della scelta: niente in Silenzioso, un lampo della luce degli avvisi in Luce e in Volume.
+static void tocco_modalita(lv_event_t *e)
+{
+    (void)e;
+    const int k = modalita == MODALITA_SILENZIOSO ? MODALITA_LUCE : modalita == MODALITA_LUCE ? MODALITA_VOLUME : MODALITA_SILENZIOSO;
+    modalita = k;
+    memoria_imposta_modalita(k);
+    lv_label_set_text_fmt(tasto_modalita_testo, "Suono: %s", nome_modalita(k));
+    if (k == MODALITA_SILENZIOSO) { luce = 0; lampo_fino = 0; }
+    else lampo(false);
+}
+
+static void tocco_consumo(lv_event_t *e)
+{
+    (void)e;
+    const int k = consumo == CONSUMO_RISPARMIO ? CONSUMO_IN_ASCOLTO : CONSUMO_RISPARMIO;
+    consumo = k;
+    memoria_imposta_consumo(k);
+    lv_label_set_text_fmt(tasto_consumo_testo, "Consumo: %s", nome_consumo(k));
+}
+
+static void tocco_impostazioni(lv_event_t *e)
+{
+    (void)e;
+    in_impostazioni = true;
+    visibile(pannello_voce, false);
+    lv_obj_scroll_to_y(impostazioni, 0, LV_ANIM_OFF);
+    aggiorna_bloccato();
+}
+
+static void tocco_impostazioni_indietro(lv_event_t *e)
+{
+    (void)e;
+    in_impostazioni = false;
+    aggiorna_bloccato();
+}
+
+static void tocco_aggiorna(lv_event_t *e)
+{
+    (void)e;
+    lv_label_set_text(l_fascia, "Chiedo al PC se c'e' un aggiornamento...");
+    char json[96];
+    snprintf(json, sizeof json, "{\"t\":\"aggiorna\",\"versione\":\"%.40s\"}", esp_app_get_description()->version);
+    spedisci(json);
+}
+
+static void tocco_stato(lv_event_t *e) { (void)e; lv_label_set_text(l_fascia, "Chiedo al PC..."); spedisci("{\"t\":\"stato\"}"); }
+static void tocco_blocca(lv_event_t *e) { (void)e; spedisci("{\"t\":\"blocca\"}"); }
+static void tocco_spegni(lv_event_t *e) { (void)e; spegni_chiesto = true; sveglia_veglia(); }
+
+static lv_obj_t *tasto_impostazione(const char *testo, lv_event_cb_t cb, lv_obj_t **scritta)
+{
+    return tasto(impostazioni, testo, cb, 0, 260, 48, &lv_font_montserrat_18, scritta);
+}
+
+static void disegna_impostazioni(lv_obj_t *schermo)
+{
+    impostazioni = lv_obj_create(schermo);
+    lv_obj_remove_style_all(impostazioni);
+    lv_obj_set_size(impostazioni, AREA_L, AREA_H);   // lo stesso posto della schermata dell'assistente, che si nasconde
+    lv_obj_align(impostazioni, LV_ALIGN_TOP_MID, 0, AREA_Y);
+    lv_obj_set_flex_flow(impostazioni, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(impostazioni, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(impostazioni, 8, 0);
+    lv_obj_set_style_pad_bottom(impostazioni, 12, 0);
+    lv_obj_add_flag(impostazioni, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(impostazioni, LV_DIR_VER);
+    tasto_impostazione("Indietro", tocco_impostazioni_indietro, NULL);
+    char testo[40];
+    snprintf(testo, sizeof testo, "Suono: %s", nome_modalita(modalita));
+    tasto_impostazione(testo, tocco_modalita, &tasto_modalita_testo);
+    snprintf(testo, sizeof testo, "Consumo: %s", nome_consumo(consumo));
+    tasto_impostazione(testo, tocco_consumo, &tasto_consumo_testo);
+    tasto_impostazione("Aggiorna", tocco_aggiorna, NULL);   // quarto, come l'orologio
+    tasto_impostazione("Stato", tocco_stato, NULL);
+    tasto_impostazione("Blocca", tocco_blocca, NULL);
+    tasto_impostazione("Spegni", tocco_spegni, NULL);
+    lv_obj_add_flag(impostazioni, LV_OBJ_FLAG_HIDDEN);
+}
+
+// ---- schermata dell'assistente (come l'orologio) ----------------------------------------------------------------
+// Da abbinato e sbloccato: il messaggio unico dell'assistente principale in quattro sezioni (PROTOCOLLO.md del PC,
+// "punto"). Titolo in maiuscolo col colore della sezione, conteggio, le voci in righe toccabili (un tocco apre il
+// contesto), "+N" per le altre; in FATTO "Letto" in testa e su ogni voce che ha un id. Contenitore e tasti si creano una
+// volta (disegna); le sezioni si rifanno solo quando il punto cambia, con lv_obj_clean. Oggetti e testi nella PSRAM.
+#define PUNTO_SEZIONI 4
+#define PUNTO_VOCI    4      // il PC ne manda al massimo 4 per sezione; le altre sono "+N"
+#define PUNTO_B       160
+#define PUNTO_P       640
+#define PUNTO_CAP     6144   // la risposta piu' grande che il dialogo riceve (il punto); nella PSRAM
+#define PUNTO_OGNI_MS  30000   // ASSOLUTO, lo stesso dell'orologio: l'attesa piu' lunga per vedere da solo un lavoro finito
+#define PUNTO_VISTO_MS 4000    // lo stesso tempo del telefono e dell'orologio
+typedef struct { char id[33]; char c[8]; char b[PUNTO_B]; char p[PUNTO_P]; } voce_punto_t;
+typedef struct {
+    char id[33];
+    double quando;
+    bool audio, letto;
+    int n[PUNTO_SEZIONI], nv[PUNTO_SEZIONI];   // voci in tutto, voci arrivate
+    voce_punto_t v[PUNTO_SEZIONI][PUNTO_VOCI];
+} punto_t;
+static const char *const PUNTO_CHIAVI[PUNTO_SEZIONI] = { "fatto", "lavoro", "coda", "domande" };
+static const char *const PUNTO_TITOLI[PUNTO_SEZIONI] = { "FATTO", "A LAVORO", "IN CODA", "DOMANDE" };
+// I colori delle sezioni nell'app e sull'orologio.
+static const uint32_t PUNTO_COLORI[PUNTO_SEZIONI] = { 0x8FBF9A, 0x8FB4D9, 0xB9A6D6, 0xCDB07A };
+static punto_t *punto = NULL, *punto_nuovo = NULL;   // a schermo (col blocco di LVGL) e appena letto (dal dialogo)
+static bool punto_mai = true;
+static lv_obj_t *sezioni = NULL;
+static lv_obj_t *p_voce[PUNTO_SEZIONI * PUNTO_VOCI];  // l'etichetta del contesto di ogni voce, NULL se non ce n'e'
+static uint32_t punto_chiesto_ms = 0;                 // solo veglia
+static uint32_t punto_mostrato_ms = 0;                // solo veglia
+static volatile bool punto_visto_mandato = false;
+static char punto_annunciato[33];                     // solo il dialogo: l'ultimo id letto da solo o segnalato con la luce
+
+static void copia(char *dst, size_t cap, const cJSON *x) { snprintf(dst, cap, "%s", cJSON_IsString(x) ? x->valuestring : ""); }
+
+static void tocco_voce_punto(lv_event_t *e)
+{
+    const int k = (int)(intptr_t)lv_event_get_user_data(e);
+    if (k < 0 || k >= PUNTO_SEZIONI * PUNTO_VOCI || !p_voce[k]) return;
+    visibile(p_voce[k], lv_obj_has_flag(p_voce[k], LV_OBJ_FLAG_HIDDEN));
+}
+
+static void tocco_letto_tutto(lv_event_t *e)
+{
+    (void)e;
+    if (!punto || !punto->id[0]) return;
+    char json[96];
+    snprintf(json, sizeof json, "{\"t\":\"punto_letto\",\"id\":\"%.32s\"}", punto->id);
+    luce_spegni(LUCE_PUNTO);
+    spedisci(json);
+}
+
+static void tocco_letto_voce(lv_event_t *e)
+{
+    const int k = (int)(intptr_t)lv_event_get_user_data(e);
+    if (!punto || k < 0 || k >= PUNTO_SEZIONI * PUNTO_VOCI) return;
+    const voce_punto_t *v = &punto->v[k / PUNTO_VOCI][k % PUNTO_VOCI];
+    if (!v->id[0]) return;
+    char json[96];
+    snprintf(json, sizeof json, "{\"t\":\"punto_letto\",\"m\":\"%.32s\"}", v->id);
+    luce_spegni(LUCE_PUNTO);
+    spedisci(json);
+}
+
+// Il punto a schermo ha la voce: Ripeti la legge (in ogni modalita'). Copia l'id per `parla`. Col blocco di LVGL preso.
+static bool punto_ha_voce(void)
+{
+    if (!punto || !punto->id[0] || !punto->audio) return false;
+    snprintf(punto_id_ascolta, sizeof punto_id_ascolta, "%s", punto->id);
+    return true;
+}
+
+static lv_obj_t *scritta_punto(lv_obj_t *genitore, const lv_font_t *f, uint32_t colore)
+{
+    lv_obj_t *l = lv_label_create(genitore);
+    lv_obj_set_width(l, LV_PCT(100));
+    lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+    lv_obj_set_style_text_font(l, f, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(colore), 0);
+    return l;
+}
+
+// Una voce: riga toccabile alta almeno 44 px, parole chiave (col codice per le domande), contesto nascosto sotto; in FATTO
+// con un id, il suo "Letto" a destra. Col blocco di LVGL preso.
+static void riga_punto(int s, int i)
+{
+    const voce_punto_t *v = &punto->v[s][i];
+    const int k = s * PUNTO_VOCI + i;
+    lv_obj_t *r = lv_obj_create(sezioni);
+    lv_obj_remove_style_all(r);
+    lv_obj_set_size(r, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_min_height(r, 44, 0);
+    lv_obj_set_style_bg_color(r, lv_color_hex(COLORE_VOCE), 0);
+    lv_obj_set_style_bg_opa(r, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(r, 12, 0);
+    lv_obj_set_style_pad_all(r, 8, 0);
+    lv_obj_set_style_pad_column(r, 8, 0);
+    lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(r, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(r, tocco_voce_punto, LV_EVENT_CLICKED, (void *)(intptr_t)k);
+    // Colonna dei testi: non toccabile, cosi' il tocco arriva alla riga.
+    lv_obj_t *col = lv_obj_create(r);
+    lv_obj_remove_style_all(col);
+    lv_obj_set_height(col, LV_SIZE_CONTENT);
+    lv_obj_set_flex_grow(col, 1);
+    lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(col, 4, 0);
+    lv_obj_clear_flag(col, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(col, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *b = scritta_punto(col, &lv_font_montserrat_18, COLORE_TESTO);
+    if (v->c[0]) lv_label_set_text_fmt(b, "%s  %s", v->c, v->b);
+    else lv_label_set_text(b, v->b[0] ? v->b : "-");
+    if (v->p[0]) {
+        lv_obj_t *c = scritta_punto(col, &lv_font_montserrat_16, COLORE_TENUE);
+        lv_label_set_text(c, v->p);
+        lv_obj_add_flag(c, LV_OBJ_FLAG_HIDDEN);
+        p_voce[k] = c;
+    }
+    if (s == 0 && v->id[0]) tasto(r, "Letto", tocco_letto_voce, k, 80, 44, &lv_font_montserrat_16, NULL);
+}
+
+// Rifa le sezioni da `punto`. Col blocco di LVGL preso.
+static void disegna_punto_bloccato(void)
+{
+    lv_obj_clean(sezioni);
+    memset(p_voce, 0, sizeof p_voce);
+    abilita(tasti_voce[QUALE_PUNTO].ripeti, punto->audio && punto->id[0]);
+    for (int s = 0; s < PUNTO_SEZIONI; s++) {
+        lv_obj_t *t = scritta_punto(sezioni, &lv_font_montserrat_18, PUNTO_COLORI[s]);
+        lv_label_set_text_fmt(t, "%s  %d", PUNTO_TITOLI[s], punto->n[s]);
+        if (s == 0 && punto->nv[0] > 0 && punto->id[0]) tasto(sezioni, "Letto", tocco_letto_tutto, 0, 96, 44, &lv_font_montserrat_16, NULL);
+        if (punto->nv[s] == 0 && punto->n[s] == 0) {
+            lv_label_set_text(scritta_punto(sezioni, &lv_font_montserrat_18, COLORE_TENUE), "-");
+            continue;
+        }
+        for (int i = 0; i < punto->nv[s]; i++) riga_punto(s, i);
+        if (punto->n[s] > punto->nv[s]) lv_label_set_text_fmt(scritta_punto(sezioni, &lv_font_montserrat_16, COLORE_TENUE), "+%d", punto->n[s] - punto->nv[s]);
+    }
+    lv_obj_scroll_to_y(assistente, 0, LV_ANIM_OFF);
+}
+
+// Risposta a "punto", nel dialogo. Il JSON si legge senza il blocco di LVGL; il blocco solo per scambiare le copie e
+// ridisegnare, e solo se il punto e' cambiato (id, quando o letto). Un punto con id nuovo, voce pronta e non letto si
+// annuncia secondo la modalita': Volume lo legge e accende la luce, Luce accende la luce, Silenzioso niente. Col pannello di
+// una risposta aperto non si annuncia (quella risposta si e' appena sentita o vista) e l'id conta come gia' annunciato.
+static void punto_ricevi(const cJSON *r)
+{
+    if (!punto || !punto_nuovo) return;
+    punto_t *q = punto_nuovo;
+    memset(q, 0, sizeof *q);
+    copia(q->id, sizeof q->id, cJSON_GetObjectItemCaseSensitive(r, "id"));
+    const cJSON *quando = cJSON_GetObjectItemCaseSensitive(r, "quando");
+    q->quando = cJSON_IsNumber(quando) ? quando->valuedouble : 0;
+    q->audio = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "audio"));
+    q->letto = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "letto"));
+    const cJSON *sez = NULL;
+    cJSON_ArrayForEach(sez, cJSON_GetObjectItemCaseSensitive(r, "s")) {
+        const cJSON *k = cJSON_GetObjectItemCaseSensitive(sez, "k");
+        int s = -1;
+        for (int j = 0; j < PUNTO_SEZIONI && cJSON_IsString(k); j++) if (strcmp(k->valuestring, PUNTO_CHIAVI[j]) == 0) s = j;
+        if (s < 0) continue;
+        int i = 0;
+        const cJSON *x = NULL;
+        cJSON_ArrayForEach(x, cJSON_GetObjectItemCaseSensitive(sez, "v")) {
+            if (i >= PUNTO_VOCI) break;
+            voce_punto_t *v = &q->v[s][i++];
+            copia(v->id, sizeof v->id, cJSON_GetObjectItemCaseSensitive(x, "id"));
+            copia(v->c, sizeof v->c, cJSON_GetObjectItemCaseSensitive(x, "c"));
+            copia(v->b, sizeof v->b, cJSON_GetObjectItemCaseSensitive(x, "b"));
+            copia(v->p, sizeof v->p, cJSON_GetObjectItemCaseSensitive(x, "p"));
+        }
+        const cJSON *n = cJSON_GetObjectItemCaseSensitive(sez, "n");
+        q->nv[s] = i;
+        q->n[s] = cJSON_IsNumber(n) && n->valueint >= i ? n->valueint : i;
+    }
+    lvgl_port_lock(0);
+    const bool uguale = !punto_mai && strcmp(punto->id, q->id) == 0 && punto->quando == q->quando && punto->letto == q->letto;
+    if (!uguale) {
+        punto_nuovo = punto;
+        punto = q;
+        punto_mai = false;
+        disegna_punto_bloccato();
+        punto_visto_mandato = false;
+    }
+    const bool pannello_aperto = in_vista(pannello_voce);
+    lvgl_port_unlock();
+    if (punto->letto) luce_spegni(LUCE_PUNTO);
+    if (!punto->id[0] || !punto->audio || punto->letto || strcmp(punto->id, punto_annunciato) == 0) return;
+    snprintf(punto_annunciato, sizeof punto_annunciato, "%s", punto->id);
+    if (pannello_aperto) return;
+    if (modalita == MODALITA_SILENZIOSO) return;
+    luce_accendi(LUCE_PUNTO);
+    if (modalita == MODALITA_VOLUME) {
+        snprintf(punto_id_ascolta, sizeof punto_id_ascolta, "%s", punto->id);
+        punto_ascolta_richiesta = true;
+    }
+}
+
+// Visto (da veglia, ogni 2 s): il punto e' rimasto PUNTO_VISTO_MS sullo schermo acceso, col pannello della risposta e le
+// Impostazioni chiusi. Una volta per punto; spegne anche la luce del punto.
+static void punto_visto_controlla(uint32_t t)
+{
+    if (!punto) return;
+    char id[33];
+    lvgl_port_lock(0);
+    const bool visto_ora = sbloccato && schermo_acceso && !in_impostazioni && !punto_mai && punto->id[0] && !in_vista(pannello_voce);
+    snprintf(id, sizeof id, "%s", punto->id);
+    lvgl_port_unlock();
+    if (!visto_ora) { punto_mostrato_ms = 0; return; }
+    if (punto_visto_mandato) return;
+    if (!punto_mostrato_ms) { punto_mostrato_ms = t ? t : 1; return; }
+    if (t - punto_mostrato_ms < PUNTO_VISTO_MS) return;
+    punto_visto_mandato = true;
+    luce_spegni(LUCE_PUNTO);
+    char json[96];
+    snprintf(json, sizeof json, "{\"t\":\"punto_visto\",\"id\":\"%.32s\"}", id);
+    spedisci_come(json, true);
+}
+
+static void disegna_assistente(lv_obj_t *schermo)
+{
+    assistente = lv_obj_create(schermo);
+    lv_obj_remove_style_all(assistente);
+    lv_obj_set_size(assistente, AREA_L, AREA_H);   // lo stesso posto del pannello della risposta, che ci si mette sopra
+    lv_obj_align(assistente, LV_ALIGN_TOP_MID, 0, AREA_Y);
+    lv_obj_set_flex_flow(assistente, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(assistente, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(assistente, 10, 0);
+    lv_obj_set_style_pad_bottom(assistente, 12, 0);
+    lv_obj_add_flag(assistente, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(assistente, LV_DIR_VER);
+    crea_tasti_voce(assistente, QUALE_PUNTO);   // Ripeti, Pausa, Velocizza: sempre sotto il messaggio
+    sezioni = fila(assistente, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(sezioni, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_row(sezioni, 8, 0);
+    lv_label_set_text(scritta_punto(sezioni, &lv_font_montserrat_18, COLORE_TENUE), "Chiedo al PC...");
+    lv_obj_add_flag(assistente, LV_OBJ_FLAG_HIDDEN);
+}
+
+// ---- pannello della risposta ----------------------------------------------------------------------------------------
+static volatile uint32_t risposta_vista_dal = 0;   // da quando il pannello e' in vista a schermo acceso (0 = no), solo veglia
+
+static void tocco_chiudi_voce(lv_event_t *e)
+{
+    (void)e;
+    ferma_ascolto = true;
+    visibile(pannello_voce, false);
+    luce_spegni(LUCE_RISPOSTA);   // chiuderla vuol dire averla vista
+    punto_da_chiedere = true;
+}
+
+static void disegna_pannello(lv_obj_t *schermo)
+{
+    pannello_voce = lv_obj_create(schermo);
+    lv_obj_remove_style_all(pannello_voce);
+    lv_obj_set_size(pannello_voce, AREA_L, AREA_H);
+    lv_obj_align(pannello_voce, LV_ALIGN_TOP_MID, 0, AREA_Y);
+    lv_obj_set_style_bg_color(pannello_voce, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(pannello_voce, LV_OPA_COVER, 0);
+    lv_obj_set_flex_flow(pannello_voce, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(pannello_voce, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(pannello_voce, 12, 0);
+    lv_obj_set_style_pad_bottom(pannello_voce, 12, 0);
+    lv_obj_add_flag(pannello_voce, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(pannello_voce, LV_DIR_VER);
+    etichetta_tempi = scritta_punto(pannello_voce, &lv_font_montserrat_14, COLORE_STATO);   // in cima, senza scorrere
+    lv_label_set_text(etichetta_tempi, "");
+    lv_obj_add_flag(etichetta_tempi, LV_OBJ_FLAG_HIDDEN);
+    testo_voce = scritta_punto(pannello_voce, &lv_font_montserrat_18, COLORE_TESTO);
+    lv_label_set_text(testo_voce, "");
+    crea_tasti_voce(pannello_voce, QUALE_RISPOSTA);   // Ripeti acceso se la risposta ha la voce
+    tasto(pannello_voce, "Chiudi", tocco_chiudi_voce, 0, 200, 52, &lv_font_montserrat_18, NULL);
+    lv_obj_add_flag(pannello_voce, LV_OBJ_FLAG_HIDDEN);
+}
+
+// ---- disegno ----------------------------------------------------------------------------------------------------------
+
+static void tocco_velo(lv_event_t *e) { (void)e; sveglia_chiesta = true; sveglia_veglia(); }
+
+// Lo schermo tondo da 412 px: in alto la riga di stato e l'ora (dentro il cerchio a y 30 ci sono 210 px), il tasto delle
+// Impostazioni in alto a sinistra, la fascia, poi la zona dei contenuti e in fondo la versione.
+static void disegna(void)
+{
+    lv_obj_t *s = lv_scr_act();
+    lv_obj_set_style_bg_color(s, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, 0);
+    lv_obj_set_style_text_color(s, lv_color_white(), 0);
+    lv_obj_clear_flag(s, LV_OBJ_FLAG_SCROLLABLE);
+
+    l_stato = etichetta(s, &lv_font_montserrat_14, COLORE_STATO, 210, 28);
+    l_ora = etichetta(s, &lv_font_montserrat_24, COLORE_TESTO, 120, 56);
+    lv_label_set_text(l_ora, "--:--");
+
+    // In alto a sinistra la rotella delle Impostazioni (come l'orologio), solo da sbloccato (aggiorna_bloccato).
+    tasto_ingranaggio = tasto(s, LV_SYMBOL_SETTINGS, tocco_impostazioni, 0, 52, 40, &lv_font_montserrat_24, NULL);
+    lv_obj_align(tasto_ingranaggio, LV_ALIGN_TOP_LEFT, 72, 54);
+    lv_obj_add_flag(tasto_ingranaggio, LV_OBJ_FLAG_HIDDEN);
+
+    l_fascia = etichetta(s, &lv_font_montserrat_16, COLORE_TENUE, AREA_L, 100);
+    lv_label_set_long_mode(l_fascia, LV_LABEL_LONG_DOT);
+    lv_obj_set_height(l_fascia, 40);   // due righe del carattere da 16 px; un testo piu' lungo finisce con "..."
+
+    disegna_assistente(s);
+    disegna_impostazioni(s);
+    disegna_pannello(s);   // dopo: sta sopra la schermata dell'assistente
+
+    // Versione in piccolo in fondo: dopo un aggiornamento via wifi si vede subito se e' arrivato.
+    lv_label_set_text_fmt(etichetta(s, &lv_font_montserrat_14, 0x5C6670, 180, 354), "v %.12s", esp_app_get_description()->version);
+
+    aggiorna_bloccato();
+    lv_label_set_text(l_fascia, memoria_abbinato() ? "Avvio..." : TESTO_DA_ABBINARE);
+
+    velo = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(velo);
+    lv_obj_set_size(velo, LV_PCT(100), LV_PCT(100));
+    lv_obj_add_flag(velo, LV_OBJ_FLAG_CLICKABLE);   // assorbe i tocchi a schermo spento: un tocco riaccende e basta
+    lv_obj_add_event_cb(velo, tocco_velo, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_flag(velo, LV_OBJ_FLAG_HIDDEN);
 }
 
 // ---- risposte del PC al dialogo -------------------------------------------------------------------
@@ -313,7 +882,10 @@ static void bloccato_ora(void)
 {
     sbloccato = false;
     scade_s = 0;
-    fascia(TESTO_BLOCCATO);
+    lvgl_port_lock(0);
+    lv_label_set_text(l_fascia, TESTO_BLOCCATO);
+    aggiorna_bloccato();
+    lvgl_port_unlock();
 }
 
 static void avanzamento(int percento)
@@ -344,71 +916,13 @@ static void aggiorna_da(cJSON *r, bool ok, const char *motivo)
     snprintf(riga, sizeof riga, "Il PC offre %.12s: scarico...", cJSON_IsString(v) ? v->valuestring : "?");
     fascia(riga);
     ponte_chiudi();   // lo scaricamento apre la sua connessione (LEZIONI_OROLOGIO.md: memoria per AES e TLS)
+    scarico_in_corso = true;
     aggiorna_esito_t e = aggiorna_scarica(u->valuestring, (size_t)d->valuedouble, s->valuestring, avanzamento);
+    scarico_in_corso = false;
     if (e != AGGIORNA_OK) { errore("aggiorna", aggiorna_esito_testo(e)); return; }
     fascia("Aggiornato e verificato: riavvio");
     vTaskDelay(pdMS_TO_TICKS(1500));
     esp_restart();
-}
-
-// Il riepilogo dell'assistente (PROTOCOLLO.md, "Assistente principale sull'orologio"): quattro sezioni, ognuna con il totale
-// e al massimo poche voci. Giro 1: solo testo, una riga per voce (codice e parole chiave) e il contesto sotto.
-#define PUNTO_CAP 6144
-static const char *const PUNTO_CHIAVI[4] = { "fatto", "lavoro", "coda", "domande" };
-static const char *const PUNTO_TITOLI[4] = { "FATTO", "A LAVORO", "IN CODA", "DOMANDE" };
-static char *testo_punto = NULL;   // nella PSRAM
-
-static void punto_ricevi(const cJSON *r)
-{
-    if (!testo_punto) return;
-    size_t n = 0;
-    testo_punto[0] = 0;
-    const cJSON *sez = NULL;
-    cJSON_ArrayForEach(sez, cJSON_GetObjectItemCaseSensitive(r, "s")) {
-        const cJSON *k = cJSON_GetObjectItemCaseSensitive(sez, "k");
-        int s = -1;
-        for (int j = 0; j < 4 && cJSON_IsString(k); j++) if (strcmp(k->valuestring, PUNTO_CHIAVI[j]) == 0) s = j;
-        if (s < 0) continue;
-        const cJSON *tot = cJSON_GetObjectItemCaseSensitive(sez, "n");
-        int quante = 0;
-        n += snprintf(testo_punto + n, PUNTO_CAP - n, "%s%s  %d\n", n ? "\n" : "", PUNTO_TITOLI[s], cJSON_IsNumber(tot) ? tot->valueint : 0);
-        const cJSON *v = NULL;
-        cJSON_ArrayForEach(v, cJSON_GetObjectItemCaseSensitive(sez, "v")) {
-            if (n >= PUNTO_CAP - 2) break;
-            const cJSON *c = cJSON_GetObjectItemCaseSensitive(v, "c"), *b = cJSON_GetObjectItemCaseSensitive(v, "b");
-            const cJSON *p = cJSON_GetObjectItemCaseSensitive(v, "p");
-            n += snprintf(testo_punto + n, PUNTO_CAP - n, "- %s%s%s\n", cJSON_IsString(c) ? c->valuestring : "",
-                          cJSON_IsString(c) ? "  " : "", cJSON_IsString(b) ? b->valuestring : "-");
-            if (cJSON_IsString(p) && p->valuestring[0] && n < PUNTO_CAP - 2) n += snprintf(testo_punto + n, PUNTO_CAP - n, "  %s\n", p->valuestring);
-            quante++;
-        }
-        if (cJSON_IsNumber(tot) && tot->valueint > quante && n < PUNTO_CAP - 2) n += snprintf(testo_punto + n, PUNTO_CAP - n, "+%d\n", tot->valueint - quante);
-        if (n >= PUNTO_CAP) { n = PUNTO_CAP - 1; break; }
-    }
-    if (!testo_punto[0]) snprintf(testo_punto, PUNTO_CAP, "Niente da dire.");
-    const cJSON *id = cJSON_GetObjectItemCaseSensitive(r, "id");
-    char nuovo_id[40];
-    snprintf(nuovo_id, sizeof nuovo_id, "%s", cJSON_IsString(id) ? id->valuestring : "");
-    punto_audio = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "audio"));
-    // Impronta del testo (djb2): un riepilogo uguale non si ridisegna e non riporta il testo in cima.
-    uint32_t h = 5381;
-    for (const char *c = testo_punto; *c; c++) h = h * 33u + (uint8_t)*c;
-    if (vista != VISTA_PUNTO) return;   // c'e' una risposta a schermo: il riepilogo aspetta il prossimo giro
-    if (h == punto_impronta && strcmp(nuovo_id, punto_id) == 0) return;
-    punto_impronta = h;
-    if (strcmp(nuovo_id, punto_id) != 0) { snprintf(punto_id, sizeof punto_id, "%s", nuovo_id); punto_visto_mandato = false; punto_mostrato_ms = 0; }
-    lvgl_port_lock(0);
-    lv_label_set_text(l_testo, testo_punto);
-    lv_obj_scroll_to_y(riquadro, 0, LV_ANIM_OFF);
-    lvgl_port_unlock();
-}
-
-// Torna alla schermata dell'assistente e la chiede subito al PC (il ridisegno avviene alla risposta).
-static void vai_al_punto(void)
-{
-    vista = VISTA_PUNTO;
-    punto_impronta = 0;   // al ritorno si ridisegna anche se uguale (sotto c'era la risposta)
-    punto_da_chiedere = true;
 }
 
 static void gestisci_risposta(const char *inviato, const char *testo)
@@ -419,19 +933,25 @@ static void gestisci_risposta(const char *inviato, const char *testo)
     const char *motivo = cJSON_IsString(m) ? m->valuestring : "";
     char riga[96];
     if (ok && cJSON_GetObjectItemCaseSensitive(r, "scade")) { leggi_cod(r); leggi_scade(r); }
-    if (strstr(inviato, "\"punto_visto\"")) {
-        // In silenzio, come l'orologio: se non e' andato, il PC tratta il riepilogo come non ancora visto. Niente altro.
+    // Schermata dell'assistente: "punto" e "punto_visto" vanno in silenzio (si chiedono da soli); "punto_letto" e' un tocco:
+    // se non arriva lo si dice. Bloccato: lo schermo torna a quello di blocco.
+    const bool di_punto = strstr(inviato, "\"punto\"") || strstr(inviato, "\"punto_letto\"") || strstr(inviato, "\"punto_visto\"");
+    if (di_punto) {
         if (!ok && strcmp(motivo, "bloccato") == 0) bloccato_ora();
-    } else if (strstr(inviato, "\"punto\"")) {
-        if (ok) punto_ricevi(r);
-        else if (strcmp(motivo, "bloccato") == 0) bloccato_ora();
-        else { snprintf(riga, sizeof riga, "Riepilogo: il PC dice %.60s", motivo); errore("punto", riga); }
+        else if (strstr(inviato, "\"punto\"")) { if (ok) punto_ricevi(r); }
+        else if (strstr(inviato, "\"punto_letto\"")) {
+            if (ok) spedisci_come("{\"t\":\"punto\"}", true);
+            else { snprintf(riga, sizeof riga, "Letto: il PC dice %.60s", motivo); errore("punto", riga); }
+        }
     } else if (strstr(inviato, "\"aggiorna\"")) {
         aggiorna_da(r, ok, motivo);
+    } else if (strstr(inviato, "\"blocca\"")) {
+        bloccato_ora();
+        fascia("Bloccato");
     } else {
-        // "stato" (all'avvio): dopo un riavvio il Watcher si crede bloccato, il PC dice com'e' davvero.
-        if (ok) { sbloccato = true; fascia("PC raggiungibile, sbloccato fino a mezzanotte"); vai_al_punto(); }
-        else if (strcmp(motivo, "bloccato") == 0) { sbloccato = false; fascia(TESTO_BLOCCATO); }
+        // "stato" (all'avvio e dalle Impostazioni): dopo un riavvio il Watcher si crede bloccato, il PC dice com'e' davvero.
+        if (ok) { sblocco_riuscito(); fascia("PC raggiungibile, sbloccato fino a mezzanotte"); }
+        else if (strcmp(motivo, "bloccato") == 0) bloccato_ora();
         else { snprintf(riga, sizeof riga, "Stato: il PC dice %.60s", motivo); errore("stato", riga); }
     }
     cJSON_Delete(r);
@@ -439,7 +959,7 @@ static void gestisci_risposta(const char *inviato, const char *testo)
 
 static const char *origine_di(const char *json)
 {
-    return strstr(json, "\"aggiorna\"") ? "aggiorna" : strstr(json, "\"punto\"") ? "punto" : "stato";
+    return strstr(json, "\"aggiorna\"") ? "aggiorna" : strstr(json, "\"blocca\"") ? "blocca" : strstr(json, "\"punto") ? "punto" : "stato";
 }
 
 #define TELEMETRIA_PAUSA_MS       2000
@@ -465,14 +985,14 @@ static void dialogo(void *arg)
             continue;
         }
         const char *json = con_batteria(r.json, con, sizeof con);
-        if (rete_fase() == RETE_IN_COLLEGAMENTO) fascia("Wifi in collegamento...");
+        if (rete_fase() == RETE_IN_COLLEGAMENTO && !r.di_fondo) fascia("Wifi in collegamento...");
         ponte_esito_t e = ponte_scambia(json, risposta, PUNTO_CAP);
         segna_pc(e);
         if (e == PONTE_OK) {
             aggiorna_conferma();   // il PC ha risposto: il programma nuovo funziona e resta
             gestisci_risposta(r.json, risposta);
-        } else {
-            if (!r.di_fondo) errore(origine_di(r.json), ponte_esito_testo(e));
+        } else if (!r.di_fondo) {
+            errore(origine_di(r.json), ponte_esito_testo(e));
         }
         memset(&r, 0, sizeof r);
         memset(con, 0, sizeof con);
@@ -482,7 +1002,7 @@ static void dialogo(void *arg)
 
 // ---- voce: registrare (compito `orecchio`) -------------------------------------------------------------
 // Come l'orologio dal 28/11/2026: un compito sempre acceso apre il microfono appena la rotella va giu', qualunque cosa stia
-// facendo il resto; l'audio resta in un posto nella PSRAM finche' `parla` non lo ha spedito. Giro 1: un posto solo.
+// facendo il resto; l'audio resta in un posto nella PSRAM finche' `parla` non lo ha spedito. Un posto solo.
 // La pressione comincia SEMPRE a registrare: se il rilascio arriva prima di VOCE_MIN_MS era un clic e l'audio si butta.
 #define PILA_ORECCHIO 6144
 #define ATTESA_AUDIO_LIBERO_MS 3000
@@ -499,6 +1019,7 @@ static registrazione_t posto;
 static uint32_t inizio_registrazione = 0;
 
 // "Ti ascolto" compare solo da VOCE_MIN_MS: prima la pressione puo' ancora essere un clic, e la fascia non deve cambiare.
+// Qui non si prende il blocco di LVGL (lo puo' tenere il risveglio dello schermo): la fascia la scrive veglia.
 static bool continua_registrazione(void)
 {
     const uint32_t ms = adesso_ms() - inizio_registrazione;
@@ -530,8 +1051,7 @@ static void orecchio(void *arg)
         voce_campioni_pronti = 0;
         __sync_synchronize();
         posto.pieno = true;   // da qui `parla` puo' gia' mandare i pezzi pronti
-        // Nessuna luce mentre si parla (29/11/2026: nemmeno quella blu tenue).
-        bsp_rgb_set(0, 0, 0);
+        // Nessuna luce mentre si parla: la spegne `comandi`, che vede la rotella giu'.
         long n = voce_registra(pcm, max, continua_registrazione);
         xSemaphoreGive(codec_libero);
         ascolto_s = -1;
@@ -550,8 +1070,7 @@ static void orecchio(void *arg)
 static char id_voce[40];
 static uint32_t riprova_voce = RIPROVA_MIN_MS, voce_dal = 0;
 static int errori_voce = 0;
-static char *schermo_voce = NULL;   // testo composto per lo schermo, nella PSRAM
-static size_t schermo_base = 0;     // lunghezza della risposta, prima delle righe sulla voce
+static char *schermo_voce = NULL;   // testo composto per il pannello, nella PSRAM
 static uint32_t ms_invio = 0, ms_attesa = 0, ms_scarico = 0, ms_riproduzione = 0, bps_su = 0, bps_giu = 0, cod_giro = 0;
 static rete_statistiche_t rete_inizio_giro;
 static volatile bool ascolto_fermato = false;
@@ -581,6 +1100,18 @@ static void tempi_telemetria(int esito)
     telemetria_tempi(&t);
 }
 
+// La riga dei tempi in cima al pannello, "invio 3,2 s, risposta dopo 9,8 s, scarico 4,1 s" (come l'orologio).
+static void mostra_tempi(bool con_scarico)
+{
+    char riga[96];
+    int n = snprintf(riga, sizeof riga, "invio %u,%u s, risposta dopo %u,%u s", DECIMI(ms_invio), DECIMI(ms_attesa));
+    if (con_scarico && n > 0 && (size_t)n < sizeof riga) snprintf(riga + n, sizeof riga - (size_t)n, ", scarico %u,%u s", DECIMI(ms_scarico));
+    lvgl_port_lock(0);
+    lv_label_set_text(etichetta_tempi, riga);
+    lv_obj_clear_flag(etichetta_tempi, LV_OBJ_FLAG_HIDDEN);
+    lvgl_port_unlock();
+}
+
 static uint32_t riprova_da(cJSON *r)
 {
     cJSON *x = cJSON_GetObjectItemCaseSensitive(r, "riprova_ms");
@@ -600,16 +1131,21 @@ static void rifiuto_voce(const char *motivo)
     fascia(riga);
 }
 
-// La risposta letta smette con la rotella premuta (che poi registra un messaggio nuovo).
+// La lettura smette con la rotella premuta (che poi registra un messaggio nuovo), con Chiudi o Ripeti, o dopo una pausa
+// piu' lunga di PAUSA_MAX_MS.
 static bool continua_ascolto(void)
 {
     if (tasto_giu) { ferma_ascolto_per("rotella premuta mentre suonava"); return false; }
+    if (ferma_ascolto) { ferma_ascolto_per("fermata dallo schermo"); return false; }
+    const uint32_t p = pausa_dal;
+    if (voce_in_pausa && p && adesso_ms() - p > PAUSA_MAX_MS) { ferma_ascolto_per("pausa troppo lunga"); return false; }
     return true;
 }
 
 // Scarica la voce di `id` (PROTOCOLLO.md, "Risposta a voce sull'orologio": pezzi a 24 kHz, PCM da 4 s o ADPCM da 2 s), la
-// riduce a 16 kHz pezzo per pezzo e poi la suona. Giro 1: prima tutto lo scarico, poi il suono (l'orologio suona mentre
-// scarica: e' un passo dopo). NULL se e' andato tutto bene, altrimenti la riga per lo schermo.
+// riduce a 16 kHz pezzo per pezzo e poi la suona. Prima tutto lo scarico, poi il suono (l'orologio suona mentre scarica: e'
+// un passo dopo). La velocita' scelta va al PC come "v" in tutti i pezzi (omessa a 1, come l'orologio).
+// NULL se e' andato tutto bene, altrimenti la riga per lo schermo.
 static const char *ascolta_risposta(const char *id, unsigned *secondi)
 {
     char *buf = (char *)heap_caps_malloc(RISPOSTA_AUDIO_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -623,18 +1159,21 @@ static const char *ascolta_risposta(const char *id, unsigned *secondi)
     size_t per_pezzo = VOCE_PC_PEZZO_BYTE / 2;
     uint32_t byte_giu = 0;
     const uint32_t t_scarico = adesso_ms();
+    const int vi = velocita;
+    const char *v_campo = vi > 0 ? ",\"v\":" : "", *v_valore = vi > 0 ? VELOCITA_PC[vi] : "";
     ascolto_fermato = false;
     motivo_fermata = "";
     *secondi = 0;
     if (!buf || !pezzo || !adpcm) esito = "voce non scaricata: PSRAM piena";
     for (size_t i = 0; i < pezzi && !esito; i++) {
         if (tasto_giu) { ferma_ascolto_per("rotella premuta durante lo scarico"); break; }
+        if (ferma_ascolto) { ferma_ascolto_per("fermata dallo schermo"); break; }
         char riga[48];
         snprintf(riga, sizeof riga, "Scarico la voce: pezzo %u di %u", (unsigned)(i + 1), (unsigned)pezzi);
         fascia(riga);
-        char json[128];
-        if (chiedi_ima) snprintf(json, sizeof json, "{\"t\":\"voce_audio\",\"id\":\"%.36s\",\"i\":%u,\"cod\":\"ima\"}", id, (unsigned)i);
-        else snprintf(json, sizeof json, "{\"t\":\"voce_audio\",\"id\":\"%.36s\",\"i\":%u}", id, (unsigned)i);
+        char json[144];
+        if (chiedi_ima) snprintf(json, sizeof json, "{\"t\":\"voce_audio\",\"id\":\"%.36s\",\"i\":%u,\"cod\":\"ima\"%s%s}", id, (unsigned)i, v_campo, v_valore);
+        else snprintf(json, sizeof json, "{\"t\":\"voce_audio\",\"id\":\"%.36s\",\"i\":%u%s%s}", id, (unsigned)i, v_campo, v_valore);
         ponte_esito_t e = PONTE_ERRORE;
         for (int t = 0; t < 2 && e != PONTE_OK; t++) e = ponte_scambia(json, buf, RISPOSTA_AUDIO_CAP);   // un pezzo perso: una seconda volta
         segna_pc(e);
@@ -694,7 +1233,7 @@ static const char *ascolta_risposta(const char *id, unsigned *secondi)
     if (!esito && !ascolto_fermato && pcm && scritti16 > 0) {
         *secondi = (unsigned)(scritti16 / VOCE_HZ);
         char riga[48];
-        snprintf(riga, sizeof riga, "Suono la risposta (%u s)", *secondi);
+        snprintf(riga, sizeof riga, "Suono la voce (%u s)", *secondi);
         fascia(riga);
         if (tasto_giu) {
             ferma_ascolto_per("rotella premuta prima di suonare");
@@ -712,53 +1251,49 @@ static const char *ascolta_risposta(const char *id, unsigned *secondi)
     return esito;
 }
 
-// Ascolta la risposta di id_voce e lascia una riga sotto il testo in ogni caso (anche quando va bene).
+// La riga che dice perche' la voce si e' fermata, anche al PC.
+static void riga_fermata(char *dst, size_t cap)
+{
+    snprintf(dst, cap, "voce interrotta: %s (letture rotella fallite %lu)", motivo_fermata, (unsigned long)letture_rotella_fallite);
+}
+
+// Ascolta la risposta di id_voce e lascia una riga sotto il testo in ogni caso (anche quando va bene). Ogni lettura riparte
+// dal testo della risposta (schermo_base): le righe sulla voce non si accumulano.
 static void ascolta(bool a_richiesta)
 {
-    audio_in_uso = true;
-    voce_occupata = true;
-    rete_veloce(true);
     const size_t cap = RISPOSTA_VOCE_CAP + 64;
     const size_t base = schermo_base < cap ? schermo_base : strlen(schermo_voce);
+    ferma_ascolto = false;
+    schermo_voce[base] = 0;
+    snprintf(schermo_voce + base, cap - base, "\n\n(voce in arrivo...)");
+    mostra_voce(schermo_voce, false);
     unsigned secondi = 0;
     const char *esito = ascolta_risposta(id_voce, &secondi);
     char perche[96];
-    snprintf(perche, sizeof perche, "voce interrotta: %s (letture rotella fallite %lu)", motivo_fermata,
-             (unsigned long)letture_rotella_fallite);
+    riga_fermata(perche, sizeof perche);
     if (esito) snprintf(schermo_voce + base, cap - base, "\n\n(%.150s)", esito);
     else if (ascolto_fermato) snprintf(schermo_voce + base, cap - base, "\n\n(%s)", perche);
     else snprintf(schermo_voce + base, cap - base, "\n\n(voce suonata, %u s)", secondi);
-    if (!esito && ascolto_fermato) telemetria_errore("audio", perche);
-    lvgl_port_lock(0);
-    lv_label_set_text(l_testo, schermo_voce);
-    lvgl_port_unlock();
-    char riga[96];
-    snprintf(riga, sizeof riga, "invio %u,%u s, risposta dopo %u,%u s, scarico %u,%u s", DECIMI(ms_invio), DECIMI(ms_attesa), DECIMI(ms_scarico));
-    fascia(esito ? "Voce non suonata: il motivo e' sotto la risposta" : riga);
+    mostra_voce(schermo_voce, false);
+    mostra_tempi(true);
+    fascia(esito ? "Voce non suonata: il motivo e' sotto la risposta" : "");
     if (esito) telemetria_errore("audio", esito);
+    else if (ascolto_fermato) telemetria_errore("audio", perche);
+    else luce_spegni(LUCE_RISPOSTA);   // ascoltata fino in fondo: vista
     if (!a_richiesta) tempi_telemetria(esito ? TELEMETRIA_VOCE_ERRORE : ascolto_fermato ? TELEMETRIA_VOCE_INTERROTTA : TELEMETRIA_VOCE_SUONATA);
-    rete_veloce(false);
-    audio_in_uso = false;
 }
 
-// La schermata dell'assistente letta a voce (un clic, PROTOCOLLO.md: voce_audio con l'id del punto). Il testo non cambia:
-// l'esito va nella fascia.
-static void ascolta_punto(void)
+// La voce del punto (PROTOCOLLO.md: voce_audio con l'id del punto). Il pannello non si tocca: l'esito va nella fascia.
+static void ascolta_punto(const char *id)
 {
-    char id[40];
-    snprintf(id, sizeof id, "%s", punto_id);
-    if (!id[0]) return;
-    audio_in_uso = true;
-    voce_occupata = true;
-    rete_veloce(true);
+    ferma_ascolto = false;
+    fascia("Leggo il riepilogo...");
     unsigned secondi = 0;
     const char *esito = ascolta_risposta(id, &secondi);
     char riga[96];
     if (esito) { snprintf(riga, sizeof riga, "Voce non suonata: %.70s", esito); errore("audio", riga); }
-    else if (ascolto_fermato) { snprintf(riga, sizeof riga, "Voce interrotta: %.60s", motivo_fermata); fascia(riga); telemetria_errore("audio", riga); }
-    else { snprintf(riga, sizeof riga, "Schermata letta (%u s)", secondi); fascia(riga); }
-    rete_veloce(false);
-    audio_in_uso = false;
+    else if (ascolto_fermato) { riga_fermata(riga, sizeof riga); errore("audio", riga); }
+    else { luce_spegni(LUCE_PUNTO); fascia(""); }
 }
 
 // Una richiesta di stato del messaggio a voce. Torna true se bisogna continuare a chiedere.
@@ -785,43 +1320,48 @@ static bool chiedi_stato_voce(char *risposta)
         return false;
     }
     leggi_cod(r);
-    // Frase di sblocco (PROTOCOLLO.md): "ok" = questo messaggio ha sbloccato fino a `scade`; "no" = frase sbagliata, a schermo
-    // SOLO la nota del PC ("Errore, ripetere"); "scollegato" = il PC ha dimenticato il Watcher.
+    // Frase di sblocco (PROTOCOLLO.md): "ok" = questo messaggio ha sbloccato fino a `scade`; "no" = frase sbagliata, nella
+    // fascia SOLO la nota del PC ("Errore, ripetere"); "scollegato" = il PC ha dimenticato il Watcher.
     cJSON *sb = cJSON_GetObjectItemCaseSensitive(r, "sblocco");
     const char *sblocco = cJSON_IsString(sb) ? sb->valuestring : "";
     if (strcmp(sblocco, "no") == 0 || strcmp(sblocco, "scollegato") == 0) {
         const bool via = strcmp(sblocco, "scollegato") == 0;
         cJSON *nota_pc = cJSON_GetObjectItemCaseSensitive(r, "nota");
-        sbloccato = false;
-        scade_s = 0;
         ascoltabile = false;
+        lvgl_port_lock(0);
+        abilita(tasti_voce[QUALE_RISPOSTA].ripeti, false);
+        lvgl_port_unlock();
+        bloccato_ora();
         fascia(via ? "Watcher scollegato: va riabbinato col cavo"
                    : cJSON_IsString(nota_pc) && nota_pc->valuestring[0] ? nota_pc->valuestring : "Errore, ripetere");
         telemetria_errore("sblocco", via ? "scollegato" : "rifiutato");
         cJSON_Delete(r);
         return false;
     }
+    // Una risposta del PC a un messaggio vuol dire che il PC lo ha accettato da sbloccato (da bloccato risponde solo con "no").
     const bool da_frase = strcmp(sblocco, "ok") == 0;
     if (da_frase) leggi_scade(r);
-    bool fine = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "fine"));
-    if (da_frase || fine) sbloccato = true;   // il PC ha accettato il messaggio da sbloccato
+    const bool fine = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "fine"));
+    if (!sbloccato && (da_frase || fine)) { sblocco_riuscito(); fascia(""); }
     cJSON *t = cJSON_GetObjectItemCaseSensitive(r, "testo");
     cJSON *ri = cJSON_GetObjectItemCaseSensitive(r, "risposta");
     cJSON *n = cJSON_GetObjectItemCaseSensitive(r, "nota");
     const bool con_risposta = cJSON_IsString(ri) && ri->valuestring[0];
     const char *nota = cJSON_IsString(n) ? n->valuestring : "";
-    if (!fine) {
-        // Un passaggio intermedio (trascrivo, scelgo, al lavoro...): nella fascia, l'ultima risposta resta dov'e'.
-        riprova_voce = riprova_da(r);
+    // Un passaggio intermedio (trascrivo, scelgo, al lavoro...) va nella fascia e l'ultima risposta resta dov'e'. Solo una
+    // nota troppo lunga per la fascia (una domanda del lavoro in corso) va nel pannello, come l'orologio.
+    const bool in_fascia = !fine && nota[0] && strlen(nota) <= FASCIA_MAX_CAR;
+    if (!fine) riprova_voce = riprova_da(r);
+    if (in_fascia || (!fine && !nota[0])) {
         if (nota[0]) fascia(nota);
         cJSON_Delete(r);
         return true;
     }
-    if (voce_dal) ms_attesa = adesso_ms() - voce_dal;
-    // Il messaggio era la sola frase di sblocco: niente da leggere.
-    if (da_frase && !con_risposta && !cJSON_IsString(t)) {
+    if (fine && voce_dal) ms_attesa = adesso_ms() - voce_dal;
+    // Il messaggio era la sola frase di sblocco: niente da leggere, niente pannello; la fascia dice com'e' andata.
+    if (fine && da_frase && !con_risposta && !cJSON_IsString(t)) {
         fascia(nota[0] ? nota : "Sbloccato fino a mezzanotte");
-        vai_al_punto();
+        punto_da_chiedere = true;
         tempi_telemetria(TELEMETRIA_SENZA_RISPOSTA);
         cJSON_Delete(r);
         return false;
@@ -834,21 +1374,30 @@ static bool chiedi_stato_voce(char *risposta)
              cJSON_IsString(t) ? "Tu: " : "", cJSON_IsString(t) ? t->valuestring : "", cJSON_IsString(t) ? "\n\n" : "",
              con_risposta ? ri->valuestring : nota, riga_file);
     schermo_base = strlen(schermo_voce);
-    // La voce c'e' se il PC l'ha preparata (`audio`; `parla` per un PC di prima). Suono spento (menu): solo testo, e il clic
-    // la fa sentire lo stesso.
-    const bool con_voce = con_risposta
+    // La voce c'e' se il PC l'ha preparata (`audio`; `parla` per un PC di prima). Chi decide se leggerla e' la modalita' del
+    // Watcher (come l'orologio): Volume la legge da sola; Luce e Silenzioso col tasto Ripeti.
+    const bool con_voce = fine && con_risposta
         && (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "audio")) || cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "parla")));
-    const bool parla = con_voce && !memoria_muto();
-    if (con_risposta && !con_voce) snprintf(schermo_voce + schermo_base, RISPOSTA_VOCE_CAP + 64 - schermo_base, "\n\n(senza voce: la voce non e' pronta sul PC)");
-    else if (con_voce && !parla) snprintf(schermo_voce + schermo_base, RISPOSTA_VOCE_CAP + 64 - schermo_base, "\n\n(suono spento: un clic per ascoltare)");
-    ascoltabile = con_voce;
-    vista = VISTA_RISPOSTA;
-    mostra_testo(schermo_voce);
-    fascia(con_risposta ? (parla ? "Risposta arrivata, scarico la voce" : "Risposta arrivata") : "Il PC ha chiuso il messaggio");
-    if (!parla) tempi_telemetria(con_risposta ? TELEMETRIA_SENZA_VOCE : TELEMETRIA_SENZA_RISPOSTA);
+    const int modo = modalita;
+    const bool parla = con_voce && modo == MODALITA_VOLUME;
+    if (fine && con_risposta && !con_voce) snprintf(schermo_voce + schermo_base, RISPOSTA_VOCE_CAP + 64 - schermo_base, "\n\n(senza voce: la voce non e' pronta sul PC)");
+    if (fine) {
+        ascoltabile = con_voce;
+        lvgl_port_lock(0);
+        abilita(tasti_voce[QUALE_RISPOSTA].ripeti, con_voce);
+        lvgl_port_unlock();
+    }
+    mostra_voce(schermo_voce, fine);
+    if (fine) {
+        fascia("");   // la risposta e' arrivata: la fascia non ripete piu' "al lavoro..."
+        mostra_tempi(false);
+        if (!parla) tempi_telemetria(con_risposta ? TELEMETRIA_SENZA_VOCE : TELEMETRIA_SENZA_RISPOSTA);
+        if (con_risposta) luce_accendi(LUCE_RISPOSTA);   // in Luce e in Volume (in Silenzioso luce_accendi non fa niente)
+        punto_da_chiedere = true;   // la schermata dell'assistente cambia dopo ogni risposta
+    }
     cJSON_Delete(r);
-    if (parla) ascolta(false);
-    return false;
+    if (parla) { audio_in_uso = true; lettura(true); ascolta(false); lettura(false); audio_in_uso = false; }
+    return !fine;
 }
 
 static void libera_posto(void)
@@ -922,7 +1471,10 @@ static bool registra_e_manda(char *risposta)
         flusso = voce_giro_apri(&giro);
         giro_aperto = true;
     }
-    ascoltabile = false;   // id_voce sta per cambiare: il clic non riascolta piu' la risposta di prima
+    ascoltabile = false;   // id_voce sta per cambiare: Ripeti della risposta di prima non vale piu'
+    lvgl_port_lock(0);
+    abilita(tasti_voce[QUALE_RISPOSTA].ripeti, false);
+    lvgl_port_unlock();
     char riga[80];
     snprintf(riga, sizeof riga, "Invio %ld s di audio...%s", n / VOCE_HZ, (size_t)n >= max ? " (durata massima)" : "");
     fascia(riga);
@@ -1000,14 +1552,34 @@ static void parla(void *arg)
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(PASSO_TASTO_MS));
         voce_occupata = posto.pieno || segui || audio_in_uso;
-        if (!posto.pieno && !segui && ascolta_richiesta) {
-            ascolta_richiesta = false;
-            if (ascoltabile && id_voce[0]) ascolta(true);
-            continue;
-        }
+        // Ripeti della schermata dell'assistente, o da sola in Volume: la voce del punto, mai durante un messaggio.
         if (!posto.pieno && !segui && punto_ascolta_richiesta) {
             punto_ascolta_richiesta = false;
-            ascolta_punto();
+            char id[33];
+            snprintf(id, sizeof id, "%s", punto_id_ascolta);
+            if (id[0]) {
+                voce_occupata = audio_in_uso = true;
+                rete_veloce(true);
+                lettura(true);
+                ascolta_punto(id);
+                lettura(false);
+                rete_veloce(false);
+                audio_in_uso = false;
+            }
+            continue;
+        }
+        // Ripeti del pannello: la risposta di id_voce, nel compito che usa l'altoparlante, mai mentre si registra.
+        if (!posto.pieno && ascolta_richiesta) {
+            ascolta_richiesta = false;
+            if (ascoltabile && id_voce[0]) {
+                voce_occupata = audio_in_uso = true;
+                rete_veloce(true);
+                lettura(true);
+                ascolta(true);
+                lettura(false);
+                rete_veloce(false);
+                audio_in_uso = false;
+            }
             continue;
         }
         if (!posto.pieno) {
@@ -1029,12 +1601,12 @@ static void parla(void *arg)
     }
 }
 
-// ---- rotella (compito `comandi`) ---------------------------------------------------------------------------
+// ---- rotella e luce (compito `comandi`) ---------------------------------------------------------------------
 // Il tasto della rotella si legge dall'espansore (rotella_giu, qui sotto: la lettura e' in cache e si aggiorna con
 // l'interruzione dell'espansore) ogni PASSO_TASTO_MS, con tre letture uguali di fila. I giri arrivano dal
 // componente knob attraverso esp_lvgl_port (lvgl_port_encoder_register_event_cb, KNOB_LEFT e KNOB_RIGHT).
-// Tenere premuto NON spegne: il pacchetto della scheda spegne solo con bsp_system_shutdown(), che qui parte solo dal menu
-// (Spegni). bsp_set_btn_long_press_cb non si usa. Il verso dei giri (sinistra o destra) e' DA VERIFICARE sul Watcher.
+// Tenere premuto NON spegne: il pacchetto della scheda spegne solo con bsp_system_shutdown(), che qui parte solo dalle
+// Impostazioni (Spegni). bsp_set_btn_long_press_cb non si usa. Il verso dei giri (sinistra o destra) e' DA VERIFICARE.
 
 static void giro_rotella(void *maniglia, void *dato)
 {
@@ -1042,6 +1614,7 @@ static void giro_rotella(void *maniglia, void *dato)
     __atomic_add_fetch(&passi_rotella, (int32_t)(intptr_t)dato, __ATOMIC_RELAXED);
 }
 
+// Spegne il Watcher (Impostazioni > Spegni), da veglia.
 static void spegni(void)
 {
     fascia("Mi spengo");
@@ -1050,73 +1623,23 @@ static void spegni(void)
     bsp_system_shutdown();   // toglie il ritegno dell'alimentazione (BSP_PWR_SYSTEM dell'espansore)
     vTaskDelay(pdMS_TO_TICKS(1500));
     // Ancora acceso: col cavo USB collegato l'alimentazione resta (nota del firmware di fabbrica, main.c di Seeed).
-    bsp_lcd_brightness_set(LUMINOSITA);
+    if (schermo_acceso) bsp_lcd_brightness_set(LUMINOSITA);
     fascia("Col cavo collegato non si spegne: staccalo e riprova");
 }
 
-static void scegli_menu(void)
-{
-    const int v = voce_menu;
-    menu_aperto = false;
-    if (v == 0) {
-        if (!sbloccato) fascia("Aggiorna: prima sblocca con la frase");
-        else {
-            char json[96];
-            snprintf(json, sizeof json, "{\"t\":\"aggiorna\",\"versione\":\"%.40s\"}", esp_app_get_description()->version);
-            fascia("Chiedo al PC se c'e' un aggiornamento...");
-            spedisci(json);
-        }
-    } else if (v == 1) {
-        memoria_imposta_muto(!memoria_muto());
-        fascia(memoria_muto() ? "Suono spento: le risposte solo a schermo" : "Suono acceso: le risposte si leggono");
-        menu_aperto = true;   // resta aperto: si vede subito la scelta nuova
-    } else if (v == 2) {
-        spegni();
-    }
-    lvgl_port_lock(0);
-    disegna_menu_bloccato();
-    lvgl_port_unlock();
-}
-
-static void un_clic(void)
-{
-    if (menu_aperto) { scegli_menu(); return; }
-    if (!memoria_abbinato()) { fascia(TESTO_DA_ABBINARE); return; }
-    // Sulla risposta: un clic la riascolta (se ha la voce), altrimenti si torna alla schermata dell'assistente.
-    if (vista == VISTA_RISPOSTA && ascoltabile && id_voce[0]) { fascia("Riascolto la risposta..."); ascolta_richiesta = true; return; }
-    if (!sbloccato) { fascia(TESTO_BLOCCATO); return; }
-    if (vista == VISTA_RISPOSTA) { fascia("Schermata dell'assistente"); vai_al_punto(); return; }
-    // Sulla schermata dell'assistente: un clic la legge a voce, se il PC ne ha la voce; altrimenti la richiede.
-    if (punto_audio && punto_id[0]) { fascia("Leggo la schermata dell'assistente..."); punto_ascolta_richiesta = true; return; }
-    fascia("Chiedo il riepilogo al PC...");
-    spedisci("{\"t\":\"punto\"}");
-}
-
-static void due_clic(void)
-{
-    menu_aperto = !menu_aperto;
-    voce_menu = 0;
-    menu_dal = adesso_ms();
-    lvgl_port_lock(0);
-    disegna_menu_bloccato();
-    lvgl_port_unlock();
-}
-
+// Lo scorrimento con la rotella: cio' che si vede (pannello della risposta, Impostazioni o schermata dell'assistente).
 static void scorri(int32_t passi)
 {
     lvgl_port_lock(0);
-    if (menu_aperto) {
-        int v = (voce_menu + (int)passi) % 4;
-        voce_menu = v < 0 ? v + 4 : v;
-        menu_dal = adesso_ms();
-        disegna_menu_bloccato();
-    } else {
+    lv_obj_t *s = in_vista(pannello_voce) ? pannello_voce : in_vista(impostazioni) ? impostazioni : in_vista(assistente) ? assistente : NULL;
+    if (s) {
         // Destra = avanti nel testo. lv_obj_scroll_by di LVGL 8 non si ferma ai bordi: si limita con scroll_bottom e scroll_top.
         lv_coord_t px = (lv_coord_t)(passi * PASSO_SCORRI_PX);
-        if (px > 0) { lv_coord_t resto = lv_obj_get_scroll_bottom(riquadro); if (px > resto) px = resto > 0 ? resto : 0; }
-        else { lv_coord_t resto = lv_obj_get_scroll_top(riquadro); if (-px > resto) px = resto > 0 ? -resto : 0; }
-        if (px) lv_obj_scroll_by(riquadro, 0, -px, LV_ANIM_OFF);
+        if (px > 0) { lv_coord_t resto = lv_obj_get_scroll_bottom(s); if (px > resto) px = resto > 0 ? resto : 0; }
+        else { lv_coord_t resto = lv_obj_get_scroll_top(s); if (-px > resto) px = resto > 0 ? -resto : 0; }
+        if (px) lv_obj_scroll_by(s, 0, -px, LV_ANIM_OFF);
     }
+    lv_disp_trig_activity(NULL);
     lvgl_port_unlock();
 }
 
@@ -1138,13 +1661,22 @@ static bool rotella_giu(bool prima)
     return (livello & BSP_KNOB_BTN) == 0;   // attivo basso, come active_level = 0 del pacchetto della scheda
 }
 
+// La luce voluta adesso: 0 spenta, 1 avviso, 2 batteria. Mai mentre si registra.
+static int luce_voluta(uint32_t t)
+{
+    if (tasto_giu || ascolto_s >= 0) return 0;
+    const uint32_t f = lampo_fino;
+    if (f && (int32_t)(f - t) > 0) return lampo_batteria ? 2 : 1;
+    if (f) lampo_fino = 0;
+    return luce ? 1 : 0;
+}
+
 static void comandi(void *arg)
 {
     (void)arg;
-    int giu = 0, su = 0;
+    int giu = 0, su = 0, luce_ora = -1;
     bool tenuto = false, pronto = false, era_spento = false, fermava_audio = false, posto_occupato = false;
-    uint32_t t_giu = 0, t_clic = 0;
-    int clic = 0;
+    uint32_t t_giu = 0;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(PASSO_TASTO_MS));
         const bool prima = tenuto;
@@ -1154,89 +1686,96 @@ static void comandi(void *arg)
         if (!pronto) { if (!tenuto) pronto = true; else continue; }
         tasto_giu = tenuto;
         const uint32_t t = adesso_ms();
-        if (tenuto && !prima) {   // giu'
+        // La luce, prima di tutto il resto: con la rotella giu' si spegne entro questo giro.
+        const int voluta = luce_voluta(t);
+        if (voluta != luce_ora) {
+            if (voluta == 1) bsp_rgb_set(LUCE_AVVISO_R, LUCE_AVVISO_G, LUCE_AVVISO_B);
+            else if (voluta == 2) bsp_rgb_set(LUCE_BATTERIA_R, LUCE_BATTERIA_G, LUCE_BATTERIA_B);
+            else bsp_rgb_set(0, 0, 0);
+            luce_ora = voluta;
+        }
+        if (tenuto && !prima) {   // giu': registra sempre (anche a schermo spento e da bloccato)
             t_giu = t;
             era_spento = !schermo_acceso;
-            if (era_spento && sbloccato) vai_al_punto();   // al risveglio la schermata dell'assistente, aggiornata
             fermava_audio = audio_in_uso;   // la pressione ferma la voce (continua_ascolto): non e' anche un clic
             posto_occupato = posto.pieno;   // il messaggio di prima non e' ancora partito: questa pressione non registra
-            accendi_schermo();
-            if (!menu_aperto && memoria_abbinato() && !posto.pieno && compito_orecchio) xTaskNotifyGive(compito_orecchio);
+            if (memoria_abbinato() && !posto.pieno && compito_orecchio) xTaskNotifyGive(compito_orecchio);
         }
         if (tenuto) ultima_attivita = t;
         if (!tenuto && prima) {   // su
-            if (t - t_giu < VOCE_MIN_MS && !era_spento && !fermava_audio) { clic++; t_clic = t; }
-            else if (t - t_giu >= VOCE_MIN_MS && !memoria_abbinato()) fascia(TESTO_DA_ABBINARE);
-            else if (t - t_giu >= VOCE_MIN_MS && posto_occupato && !menu_aperto) fascia("Aspetta: il messaggio di prima e' ancora da inviare");
-        }
-        if (clic && !tenuto && t - t_clic > DOPPIO_CLIC_MS) {
-            if (clic >= 2) due_clic();
-            else un_clic();
-            clic = 0;
+            const uint32_t durata = t - t_giu;
+            // Un clic accende o spegne lo schermo, come PWR dell'orologio (tranne quando ha fermato una voce).
+            if (durata < VOCE_MIN_MS && !fermava_audio) { if (era_spento) sveglia_chiesta = true; else buio_chiesto = true; sveglia_veglia(); }
+            else if (durata >= VOCE_MIN_MS && !memoria_abbinato()) fascia(TESTO_DA_ABBINARE);
+            else if (durata >= VOCE_MIN_MS && posto_occupato) fascia("Aspetta: il messaggio di prima e' ancora da inviare");
         }
         const int32_t passi = __atomic_exchange_n(&passi_rotella, 0, __ATOMIC_RELAXED);
         if (passi) {
-            const bool spento = !schermo_acceso;
-            if (spento && sbloccato) vai_al_punto();
-            accendi_schermo();
-            if (!spento) scorri(passi);   // a schermo spento il primo giro lo riaccende e basta
+            ultima_attivita = t;
+            if (!schermo_acceso) { sveglia_chiesta = true; sveglia_veglia(); }   // a schermo spento il primo giro lo riaccende e basta
+            else scorri(passi);
         }
     }
 }
 
-// ---- veglia: riga di stato, batteria, schermo, mezzanotte ---------------------------------------------------
+// ---- veglia: schermo, riga di stato, punto, batteria, mezzanotte ---------------------------------------------------
 #define VEGLIA_PASSO_MS 200
-#define STATO_OGNI      10          // 2 s
-#define BATTERIA_OGNI   150         // 30 s: la percentuale cambia lentamente
+#define STATO_OGNI_MS   2000
+#define BATTERIA_OGNI_MS 30000   // la percentuale cambia lentamente (come l'orologio)
+
+// Il pannello della risposta resta in vista a schermo acceso: dopo PUNTO_VISTO_MS la risposta conta come vista e la sua luce
+// si spegne (lo stesso tempo del "visto" del punto). Col blocco di LVGL preso.
+static void risposta_vista_controlla_bloccato(uint32_t t)
+{
+    if (!(luce & LUCE_RISPOSTA) || !schermo_acceso || !in_vista(pannello_voce)) { risposta_vista_dal = 0; return; }
+    if (!risposta_vista_dal) { risposta_vista_dal = t ? t : 1; return; }
+    if (t - risposta_vista_dal >= PUNTO_VISTO_MS) { luce_spegni(LUCE_RISPOSTA); risposta_vista_dal = 0; }
+}
 
 static void veglia(void *arg)
 {
     (void)arg;
-    int giro = 0;
     int32_t ascolto_mostrato = -1;
+    uint32_t stato_ms = 0, batteria_ms = 0;
     for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(VEGLIA_PASSO_MS));
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(VEGLIA_PASSO_MS));
+        const uint32_t t = adesso_ms();
+        if (spegni_chiesto) { spegni_chiesto = false; spegni(); }
+        lvgl_port_lock(0);
+        if (sveglia_chiesta) { sveglia_chiesta = false; accendi_bloccato(); }
+        if (buio_chiesto) { buio_chiesto = false; spegni_bloccato(); }
+        // "Ti ascolto": la scrive solo veglia (il registratore non prende il blocco di LVGL) e accende lo schermo se serve,
+        // come l'orologio: serve a sapere da quanto ascolta.
         const int32_t a = ascolto_s;
-        if (a != ascolto_mostrato) {
-            ascolto_mostrato = a;
-            if (a >= 0) {
-                char riga[48];
-                snprintf(riga, sizeof riga, "Ti ascolto... %ld s", (long)a);
-                fascia(riga);
-                ultima_attivita = adesso_ms();
-            }
+        if (a >= 0 && a != ascolto_mostrato) {
+            accendi_bloccato();
+            lv_label_set_text_fmt(l_fascia, "Ti ascolto... %ld s\nRilascia la rotella per inviare", (long)a);
         }
-        if (giro % BATTERIA_OGNI == 0) batteria_leggi(&batt);
-        if (giro % STATO_OGNI == 0) {
-            const time_t ora = time(NULL);
-            struct tm tm;
-            localtime_r(&ora, &tm);
-            if (sbloccato && scade_s > 0 && tm.tm_year + 1900 >= 2025 && (int64_t)ora >= scade_s) bloccato_ora();   // mezzanotte del PC
-            lvgl_port_lock(0);
-            riga_stato_bloccato();
-            if (menu_aperto && adesso_ms() - menu_dal > MENU_CHIUSO_DOPO_MS) { menu_aperto = false; disegna_menu_bloccato(); }
-            lvgl_port_unlock();
-            // Schermata dell'assistente: si chiede da sola a schermo acceso, sbloccati e con la wifi, mai mentre la voce lavora
-            // (si riprova al giro dopo); poi il "visto" dopo PUNTO_VISTO_MS in vista. Come l'orologio (ritocco).
-            const uint32_t t = adesso_ms();
-            const bool in_vista = sbloccato && memoria_abbinato() && rete_fase() == RETE_COLLEGATA && !voce_occupata && !audio_in_uso
-                                  && schermo_acceso && vista == VISTA_PUNTO && !menu_aperto;
-            if (in_vista && (punto_da_chiedere || t - punto_chiesto_ms >= PUNTO_OGNI_MS)) {
-                if (spedisci_come("{\"t\":\"punto\"}", true)) { punto_da_chiedere = false; punto_chiesto_ms = t; }
-            }
-            if (!in_vista) punto_mostrato_ms = 0;
-            else if (punto_id[0] && !punto_visto_mandato) {
-                if (!punto_mostrato_ms) punto_mostrato_ms = t ? t : 1;
-                else if (t - punto_mostrato_ms >= PUNTO_VISTO_MS) {
-                    char json[96];
-                    snprintf(json, sizeof json, "{\"t\":\"punto_visto\",\"id\":\"%.36s\"}", punto_id);
-                    if (spedisci_come(json, true)) punto_visto_mandato = true;
-                }
-            }
+        ascolto_mostrato = a;
+        // Lo schermo si spegne da solo dopo SCHERMO_SPENTO_DOPO_MS senza tocchi ne' rotella; mai mentre si scarica un
+        // aggiornamento (chi aggiorna guarda), mentre registra o mentre la voce suona.
+        if (voce_occupata || audio_in_uso) ultima_attivita = t;
+        const int32_t da_rotella = (int32_t)(t - ultima_attivita);   // `comandi` puo' averla scritta dopo t: mai negativa
+        const uint32_t da_tocco = lv_disp_get_inactive_time(NULL);
+        const uint32_t ferma = da_rotella <= 0 ? 0 : (uint32_t)da_rotella < da_tocco ? (uint32_t)da_rotella : da_tocco;
+        if (schermo_acceso && !scarico_in_corso && ascolto_s < 0 && !tasto_giu && ferma > SCHERMO_SPENTO_DOPO_MS) spegni_bloccato();
+        if (t - stato_ms >= STATO_OGNI_MS && schermo_acceso) aggiorna_bloccato();   // a schermo spento la aggiorna il risveglio
+        risposta_vista_controlla_bloccato(t);
+        lvgl_port_unlock();
+        if (!batteria_ms || t - batteria_ms >= BATTERIA_OGNI_MS) { batteria_ms = t ? t : 1; batteria_leggi(&batt); }
+        if (t - stato_ms < STATO_OGNI_MS) continue;
+        stato_ms = t;
+        const time_t ora = time(NULL);
+        struct tm tm;
+        localtime_r(&ora, &tm);
+        if (sbloccato && scade_s > 0 && tm.tm_year + 1900 >= 2025 && (int64_t)ora >= scade_s) bloccato_ora();   // mezzanotte del PC
+        // Schermata dell'assistente: si chiede da sola a schermo acceso, sbloccati e con la wifi, mai mentre la voce lavora
+        // (si riprova al giro dopo); poi il "visto" dopo PUNTO_VISTO_MS in vista. Come l'orologio (ritocco).
+        const bool in_linea = sbloccato && memoria_abbinato() && rete_fase() == RETE_COLLEGATA && !voce_occupata;
+        if (in_linea && schermo_acceso && (punto_da_chiedere || t - punto_chiesto_ms >= PUNTO_OGNI_MS)) {
+            if (spedisci_come("{\"t\":\"punto\"}", true)) { punto_da_chiedere = false; punto_chiesto_ms = t; }
         }
-        if (voce_occupata || audio_in_uso || tasto_giu) ultima_attivita = adesso_ms();
-        if (schermo_acceso && adesso_ms() - ultima_attivita > SPENTO_DOPO_MS) spegni_schermo();
-        giro++;
+        punto_visto_controlla(t);
     }
 }
 
@@ -1246,10 +1785,16 @@ void app_main(void)
 {
     ESP_LOGI(TAG, "avvio, versione %s", esp_app_get_description()->version);
     memoria_avvia();
+    modalita = memoria_modalita();   // prima di disegnare: i tasti mostrano quelle salvate
+    consumo = memoria_consumo();
+    velocita = memoria_velocita();
     telemetria_avvia();
     richieste = xQueueCreate(4, sizeof(richiesta_t));
     codec_libero = xSemaphoreCreateMutex();
-    testo_punto = heap_caps_malloc(PUNTO_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    // Le due copie del punto dell'assistente (circa 13 KB l'una), nella PSRAM. Senza, la schermata resta su "Chiedo al PC...".
+    punto = heap_caps_calloc(1, sizeof(punto_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    punto_nuovo = heap_caps_calloc(1, sizeof(punto_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!punto || !punto_nuovo) { free(punto); free(punto_nuovo); punto = punto_nuovo = NULL; }
 
     // Come board_init del firmware di fabbrica: prima l'espansore (accende schermo, audio, ADC della batteria e tiene accesa
     // l'alimentazione), poi LVGL e schermo. Il chip Himax (fotocamera) non serve: la sua alimentazione si toglie subito.
@@ -1283,7 +1828,7 @@ void app_main(void)
     seriale_avvia(cambiato_dal_cavo);
     rete_avvia();
     xTaskCreate(dialogo, "dialogo", 8192, NULL, 5, NULL);
-    xTaskCreate(veglia, "veglia", 4096, NULL, 3, NULL);
+    xTaskCreate(veglia, "veglia", 4096, NULL, 3, &compito_veglia);
     if (xTaskCreate(orecchio, "orecchio", PILA_ORECCHIO, NULL, 6, &compito_orecchio) != pdPASS) errore("avvio", "Voce non disponibile: compito orecchio non creato");
     if (xTaskCreate(parla, "parla", 8192, NULL, 5, NULL) != pdPASS) errore("avvio", "Voce non disponibile: compito parla non creato");
     xTaskCreate(comandi, "comandi", 4096, NULL, 7, NULL);

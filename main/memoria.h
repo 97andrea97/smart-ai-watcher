@@ -39,9 +39,6 @@ bool memoria_togli_rete(const char *ssid);
 // Si scrive solo quando cambia. false se non c'e' ancora.
 bool memoria_ultima_rete(char *ssid, size_t cap);
 void memoria_imposta_ultima_rete(const char *ssid);
-// Suono (29/11/2026, giro 1 del Watcher, menu > Suono): true = muto, la risposta resta solo a schermo. Di partenza false.
-bool memoria_muto(void);
-void memoria_imposta_muto(bool si);
 // Modalita' del suono (29/11/2026, come l'orologio, Impostazioni > Suono): come avvisa una risposta o un punto nuovo.
 // Silenzioso: niente luce e niente lettura; Luce (al posto della Vibrazione dell'orologio: il Watcher non ha il motorino):
 // una luce tenue finche' non si e' visto, lettura con Ripeti; Volume: legge da solo (e accende la stessa luce).
