@@ -55,7 +55,8 @@ static const char *TAG = "smart-ai";
 
 // ---- stato condiviso ------------------------------------------------------------------------------
 static lv_obj_t *l_stato, *l_fascia, *riquadro, *l_testo, *l_aiuto, *menu, *voci_menu[4];
-typedef struct { char json[96]; } richiesta_t;
+// di_fondo (29/11/2026): chiesta da sola (riepilogo, visto): se la rete manca non si scrive niente nella fascia.
+typedef struct { char json[96]; bool di_fondo; } richiesta_t;
 static QueueHandle_t richieste = NULL;     // messaggi JSON da spedire al PC, uno per volta (dialogo)
 static volatile bool sbloccato = false;
 static volatile int64_t scade_s = 0;       // fino a quando il PC ci considera sbloccati (mezzanotte del PC), secondi dall'epoca
@@ -79,6 +80,23 @@ static volatile int32_t ascolto_s = -1;       // secondi della registrazione in 
 static TaskHandle_t compito_orecchio = NULL;
 
 static uint32_t adesso_ms(void) { return (uint32_t)(xTaskGetTickCount() * portTICK_PERIOD_MS); }
+
+// ---- schermata dell'assistente (29/11/2026, come l'orologio: PROTOCOLLO.md del PC, "Assistente principale") --------------
+// Due viste nello stesso riquadro: il riepilogo dell'assistente (la schermata principale) e la risposta a un messaggio appena
+// mandato. Il riepilogo si chiede da solo: allo sblocco, al risveglio con la rotella, e ogni PUNTO_OGNI_MS a schermo acceso;
+// si ridisegna solo se e' cambiato. Dopo PUNTO_VISTO_MS in vista si dice al PC che e' stato visto (come il telefono).
+#define PUNTO_OGNI_MS  30000   // ASSOLUTO, lo stesso dell'orologio: l'attesa piu' lunga per vedere da solo un lavoro finito
+#define PUNTO_VISTO_MS 4000    // lo stesso tempo del telefono e dell'orologio
+typedef enum { VISTA_PUNTO = 0, VISTA_RISPOSTA } vista_t;
+static volatile vista_t vista = VISTA_PUNTO;
+static volatile bool punto_da_chiedere = false;
+static volatile uint32_t punto_chiesto_ms = 0;
+static volatile uint32_t punto_mostrato_ms = 0;   // da quando il riepilogo e' in vista a schermo acceso (0 = no)
+static volatile bool punto_visto_mandato = false;
+static volatile bool punto_audio = false;         // il PC ha la voce del riepilogo
+static volatile bool punto_ascolta_richiesta = false;   // un clic sulla schermata dell'assistente: leggerla a voce
+static char punto_id[40];                          // l'id del riepilogo a schermo ("" = nessuno)
+static uint32_t punto_impronta = 0;                // del testo a schermo: un riepilogo uguale non si ridisegna
 
 // ---- schermo ---------------------------------------------------------------------------------------
 
@@ -213,7 +231,7 @@ static void disegna(void)
     lv_label_set_text(l_testo, "");
 
     l_aiuto = etichetta(s, &lv_font_montserrat_14, COLORE_TENUE, 240, 360);
-    lv_label_set_text(l_aiuto, "tieni premuto: parla\nclic: riascolta, due clic: menu");
+    lv_label_set_text(l_aiuto, "tieni premuto: parla\nclic: ascolta, due clic: menu");
 
     menu = lv_obj_create(s);
     lv_obj_remove_style_all(menu);
@@ -251,13 +269,16 @@ static void cambiato_dal_cavo(void)
     lvgl_port_unlock();
 }
 
-static bool spedisci(const char *json)
+static bool spedisci_come(const char *json, bool di_fondo)
 {
     richiesta_t r;
     strncpy(r.json, json, sizeof r.json - 1);
     r.json[sizeof r.json - 1] = 0;
+    r.di_fondo = di_fondo;
     return xQueueSend(richieste, &r, 0) == pdTRUE;
 }
+
+static bool spedisci(const char *json) { return spedisci_come(json, false); }
 
 // Aggiunge "batt" a un messaggio per il PC (`json` finisce con '}'), in `fuori` (PROTOCOLLO.md del PC, "Batteria").
 // Se la batteria non e' ancora stata letta, o non c'e' posto, torna il messaggio com'era.
@@ -365,8 +386,29 @@ static void punto_ricevi(const cJSON *r)
         if (n >= PUNTO_CAP) { n = PUNTO_CAP - 1; break; }
     }
     if (!testo_punto[0]) snprintf(testo_punto, PUNTO_CAP, "Niente da dire.");
-    mostra_testo(testo_punto);
-    fascia("Riepilogo dell'assistente ricevuto");
+    const cJSON *id = cJSON_GetObjectItemCaseSensitive(r, "id");
+    char nuovo_id[40];
+    snprintf(nuovo_id, sizeof nuovo_id, "%s", cJSON_IsString(id) ? id->valuestring : "");
+    punto_audio = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "audio"));
+    // Impronta del testo (djb2): un riepilogo uguale non si ridisegna e non riporta il testo in cima.
+    uint32_t h = 5381;
+    for (const char *c = testo_punto; *c; c++) h = h * 33u + (uint8_t)*c;
+    if (vista != VISTA_PUNTO) return;   // c'e' una risposta a schermo: il riepilogo aspetta il prossimo giro
+    if (h == punto_impronta && strcmp(nuovo_id, punto_id) == 0) return;
+    punto_impronta = h;
+    if (strcmp(nuovo_id, punto_id) != 0) { snprintf(punto_id, sizeof punto_id, "%s", nuovo_id); punto_visto_mandato = false; punto_mostrato_ms = 0; }
+    lvgl_port_lock(0);
+    lv_label_set_text(l_testo, testo_punto);
+    lv_obj_scroll_to_y(riquadro, 0, LV_ANIM_OFF);
+    lvgl_port_unlock();
+}
+
+// Torna alla schermata dell'assistente e la chiede subito al PC (il ridisegno avviene alla risposta).
+static void vai_al_punto(void)
+{
+    vista = VISTA_PUNTO;
+    punto_impronta = 0;   // al ritorno si ridisegna anche se uguale (sotto c'era la risposta)
+    punto_da_chiedere = true;
 }
 
 static void gestisci_risposta(const char *inviato, const char *testo)
@@ -377,7 +419,10 @@ static void gestisci_risposta(const char *inviato, const char *testo)
     const char *motivo = cJSON_IsString(m) ? m->valuestring : "";
     char riga[96];
     if (ok && cJSON_GetObjectItemCaseSensitive(r, "scade")) { leggi_cod(r); leggi_scade(r); }
-    if (strstr(inviato, "\"punto\"")) {
+    if (strstr(inviato, "\"punto_visto\"")) {
+        // In silenzio, come l'orologio: se non e' andato, il PC tratta il riepilogo come non ancora visto. Niente altro.
+        if (!ok && strcmp(motivo, "bloccato") == 0) bloccato_ora();
+    } else if (strstr(inviato, "\"punto\"")) {
         if (ok) punto_ricevi(r);
         else if (strcmp(motivo, "bloccato") == 0) bloccato_ora();
         else { snprintf(riga, sizeof riga, "Riepilogo: il PC dice %.60s", motivo); errore("punto", riga); }
@@ -385,7 +430,7 @@ static void gestisci_risposta(const char *inviato, const char *testo)
         aggiorna_da(r, ok, motivo);
     } else {
         // "stato" (all'avvio): dopo un riavvio il Watcher si crede bloccato, il PC dice com'e' davvero.
-        if (ok) { sbloccato = true; fascia("PC raggiungibile, sbloccato fino a mezzanotte"); }
+        if (ok) { sbloccato = true; fascia("PC raggiungibile, sbloccato fino a mezzanotte"); vai_al_punto(); }
         else if (strcmp(motivo, "bloccato") == 0) { sbloccato = false; fascia(TESTO_BLOCCATO); }
         else { snprintf(riga, sizeof riga, "Stato: il PC dice %.60s", motivo); errore("stato", riga); }
     }
@@ -427,7 +472,7 @@ static void dialogo(void *arg)
             aggiorna_conferma();   // il PC ha risposto: il programma nuovo funziona e resta
             gestisci_risposta(r.json, risposta);
         } else {
-            errore(origine_di(r.json), ponte_esito_testo(e));
+            if (!r.di_fondo) errore(origine_di(r.json), ponte_esito_testo(e));
         }
         memset(&r, 0, sizeof r);
         memset(con, 0, sizeof con);
@@ -485,7 +530,8 @@ static void orecchio(void *arg)
         voce_campioni_pronti = 0;
         __sync_synchronize();
         posto.pieno = true;   // da qui `parla` puo' gia' mandare i pezzi pronti
-        bsp_rgb_set(40, 0, 0);   // LED rosso: ascolto
+        // LED blu tenue: ascolto (29/11/2026: il rosso mentre si parla si legge come errore).
+        bsp_rgb_set(0, 0, 18);
         long n = voce_registra(pcm, max, continua_registrazione);
         bsp_rgb_set(0, 0, 0);
         xSemaphoreGive(codec_libero);
@@ -678,6 +724,26 @@ static void ascolta(bool a_richiesta)
     audio_in_uso = false;
 }
 
+// La schermata dell'assistente letta a voce (un clic, PROTOCOLLO.md: voce_audio con l'id del punto). Il testo non cambia:
+// l'esito va nella fascia.
+static void ascolta_punto(void)
+{
+    char id[40];
+    snprintf(id, sizeof id, "%s", punto_id);
+    if (!id[0]) return;
+    audio_in_uso = true;
+    voce_occupata = true;
+    rete_veloce(true);
+    unsigned secondi = 0;
+    const char *esito = ascolta_risposta(id, &secondi);
+    char riga[96];
+    if (esito) { snprintf(riga, sizeof riga, "Voce non suonata: %.70s", esito); errore("audio", riga); }
+    else if (ascolto_fermato) fascia("Voce interrotta");
+    else { snprintf(riga, sizeof riga, "Schermata letta (%u s)", secondi); fascia(riga); }
+    rete_veloce(false);
+    audio_in_uso = false;
+}
+
 // Una richiesta di stato del messaggio a voce. Torna true se bisogna continuare a chiedere.
 static bool chiedi_stato_voce(char *risposta)
 {
@@ -738,6 +804,7 @@ static bool chiedi_stato_voce(char *risposta)
     // Il messaggio era la sola frase di sblocco: niente da leggere.
     if (da_frase && !con_risposta && !cJSON_IsString(t)) {
         fascia(nota[0] ? nota : "Sbloccato fino a mezzanotte");
+        vai_al_punto();
         tempi_telemetria(TELEMETRIA_SENZA_RISPOSTA);
         cJSON_Delete(r);
         return false;
@@ -758,6 +825,7 @@ static bool chiedi_stato_voce(char *risposta)
     if (con_risposta && !con_voce) snprintf(schermo_voce + schermo_base, RISPOSTA_VOCE_CAP + 64 - schermo_base, "\n\n(senza voce: la voce non e' pronta sul PC)");
     else if (con_voce && !parla) snprintf(schermo_voce + schermo_base, RISPOSTA_VOCE_CAP + 64 - schermo_base, "\n\n(suono spento: un clic per ascoltare)");
     ascoltabile = con_voce;
+    vista = VISTA_RISPOSTA;
     mostra_testo(schermo_voce);
     fascia(con_risposta ? (parla ? "Risposta arrivata, scarico la voce" : "Risposta arrivata") : "Il PC ha chiuso il messaggio");
     if (!parla) tempi_telemetria(con_risposta ? TELEMETRIA_SENZA_VOCE : TELEMETRIA_SENZA_RISPOSTA);
@@ -920,6 +988,11 @@ static void parla(void *arg)
             if (ascoltabile && id_voce[0]) ascolta(true);
             continue;
         }
+        if (!posto.pieno && !segui && punto_ascolta_richiesta) {
+            punto_ascolta_richiesta = false;
+            ascolta_punto();
+            continue;
+        }
         if (!posto.pieno) {
             if (segui && (int32_t)(adesso_ms() - prossima) >= 0) {
                 segui = chiedi_stato_voce(risposta);
@@ -992,8 +1065,12 @@ static void un_clic(void)
 {
     if (menu_aperto) { scegli_menu(); return; }
     if (!memoria_abbinato()) { fascia(TESTO_DA_ABBINARE); return; }
-    if (ascoltabile && id_voce[0]) { fascia("Riascolto la risposta..."); ascolta_richiesta = true; return; }
+    // Sulla risposta: un clic la riascolta (se ha la voce), altrimenti si torna alla schermata dell'assistente.
+    if (vista == VISTA_RISPOSTA && ascoltabile && id_voce[0]) { fascia("Riascolto la risposta..."); ascolta_richiesta = true; return; }
     if (!sbloccato) { fascia(TESTO_BLOCCATO); return; }
+    if (vista == VISTA_RISPOSTA) { fascia("Schermata dell'assistente"); vai_al_punto(); return; }
+    // Sulla schermata dell'assistente: un clic la legge a voce, se il PC ne ha la voce; altrimenti la richiede.
+    if (punto_audio && punto_id[0]) { fascia("Leggo la schermata dell'assistente..."); punto_ascolta_richiesta = true; return; }
     fascia("Chiedo il riepilogo al PC...");
     spedisci("{\"t\":\"punto\"}");
 }
@@ -1045,6 +1122,7 @@ static void comandi(void *arg)
         if (tenuto && !prima) {   // giu'
             t_giu = t;
             era_spento = !schermo_acceso;
+            if (era_spento && sbloccato) vai_al_punto();   // al risveglio la schermata dell'assistente, aggiornata
             fermava_audio = audio_in_uso;   // la pressione ferma la voce (continua_ascolto): non e' anche un clic
             posto_occupato = posto.pieno;   // il messaggio di prima non e' ancora partito: questa pressione non registra
             accendi_schermo();
@@ -1064,6 +1142,7 @@ static void comandi(void *arg)
         const int32_t passi = __atomic_exchange_n(&passi_rotella, 0, __ATOMIC_RELAXED);
         if (passi) {
             const bool spento = !schermo_acceso;
+            if (spento && sbloccato) vai_al_punto();
             accendi_schermo();
             if (!spento) scorri(passi);   // a schermo spento il primo giro lo riaccende e basta
         }
@@ -1102,6 +1181,23 @@ static void veglia(void *arg)
             riga_stato_bloccato();
             if (menu_aperto && adesso_ms() - menu_dal > MENU_CHIUSO_DOPO_MS) { menu_aperto = false; disegna_menu_bloccato(); }
             lvgl_port_unlock();
+            // Schermata dell'assistente: si chiede da sola a schermo acceso, sbloccati e con la wifi, mai mentre la voce lavora
+            // (si riprova al giro dopo); poi il "visto" dopo PUNTO_VISTO_MS in vista. Come l'orologio (ritocco).
+            const uint32_t t = adesso_ms();
+            const bool in_vista = sbloccato && memoria_abbinato() && rete_fase() == RETE_COLLEGATA && !voce_occupata && !audio_in_uso
+                                  && schermo_acceso && vista == VISTA_PUNTO && !menu_aperto;
+            if (in_vista && (punto_da_chiedere || t - punto_chiesto_ms >= PUNTO_OGNI_MS)) {
+                if (spedisci_come("{\"t\":\"punto\"}", true)) { punto_da_chiedere = false; punto_chiesto_ms = t; }
+            }
+            if (!in_vista) punto_mostrato_ms = 0;
+            else if (punto_id[0] && !punto_visto_mandato) {
+                if (!punto_mostrato_ms) punto_mostrato_ms = t ? t : 1;
+                else if (t - punto_mostrato_ms >= PUNTO_VISTO_MS) {
+                    char json[96];
+                    snprintf(json, sizeof json, "{\"t\":\"punto_visto\",\"id\":\"%.36s\"}", punto_id);
+                    if (spedisci_come(json, true)) punto_visto_mandato = true;
+                }
+            }
         }
         if (voce_occupata || audio_in_uso || tasto_giu) ultima_attivita = adesso_ms();
         if (schermo_acceso && adesso_ms() - ultima_attivita > SPENTO_DOPO_MS) spegni_schermo();
