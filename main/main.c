@@ -976,8 +976,10 @@ static void dialogo(void *arg)
     uint32_t telemetria_dopo = 0, telemetria_attesa = TELEMETRIA_RIPROVA_MS;
     for (;;) {
         if (xQueueReceive(richieste, &r, pdMS_TO_TICKS(1000)) != pdTRUE) {
-            // Niente in coda: la telemetria, se la voce non lavora e la wifi c'e'.
-            if (!voce_occupata && rete_fase() == RETE_COLLEGATA && memoria_abbinato() && telemetria_da_mandare()
+            // Niente in coda: la telemetria, se la voce non lavora e la wifi c'e'. In Risparmio a schermo spento non parte da
+            // sola, nemmeno a ritentare (come l'orologio): gli eventi aspettano nella coda lo schermo acceso.
+            if (!voce_occupata && (schermo_acceso || consumo == CONSUMO_IN_ASCOLTO) && rete_fase() == RETE_COLLEGATA
+                && memoria_abbinato() && telemetria_da_mandare()
                 && (int32_t)(adesso_ms() - telemetria_dopo) >= 0) {
                 if (telemetria_manda()) { telemetria_attesa = TELEMETRIA_RIPROVA_MS; telemetria_dopo = adesso_ms() + TELEMETRIA_PAUSA_MS; }
                 else { telemetria_dopo = adesso_ms() + telemetria_attesa; telemetria_attesa = telemetria_attesa >= TELEMETRIA_RIPROVA_MAX_MS / 2 ? TELEMETRIA_RIPROVA_MAX_MS : telemetria_attesa * 2; }
@@ -1732,6 +1734,56 @@ static void risposta_vista_controlla_bloccato(uint32_t t)
     if (t - risposta_vista_dal >= PUNTO_VISTO_MS) { luce_spegni(LUCE_RISPOSTA); risposta_vista_dal = 0; }
 }
 
+// Cura della batteria (come l'orologio, PROTOCOLLO.md del PC "Firmware felice-wifi, quarto giro"), dopo ogni lettura.
+// Avviso sotto BATTERIA_BASSA_PERCENTO senza cavo: la scritta nella fascia (quando la voce e l'aggiornamento la lasciano
+// libera) e UN lampo della luce ambra per discesa, in ogni modalita' (e' la batteria, non una risposta); si riarma col cavo o
+// risalendo a BATTERIA_RIARMO_PERCENTO. Spegnimento a BATTERIA_SPEGNI_PERCENTO o sotto per BATTERIA_SPEGNI_LETTURE letture di
+// fila (una ogni BATTERIA_OGNI_MS), senza cavo, con la tensione letta e non sopra BATTERIA_SPEGNI_MV_MAX, mai nel primo
+// minuto ne' durante un aggiornamento: una lettura sbagliata non spegne. Le soglie sono quelle dell'orologio: percentuali
+// della carica (sul Watcher calcolate dal pacchetto della scheda sulla tensione, bsp_battery_get_percent) e una tensione
+// assoluta (una cella al litio a 3,8 V e' intorno a meta': sopra, la percentuale e' sbagliata).
+// "Non in carica" qui e' "senza cavo" (BSP_PWR_VBUS_IN_DET, batteria.c): senza cavo il Watcher non si puo' caricare.
+// Col cavo collegato bsp_system_shutdown non toglie l'alimentazione (nota del firmware di fabbrica): per questo il cavo esclude.
+#define BATTERIA_RIARMO_PERCENTO   (BATTERIA_BASSA_PERCENTO + 5)
+#define BATTERIA_SPEGNI_PERCENTO   10
+#define BATTERIA_SPEGNI_LETTURE    3
+#define BATTERIA_SPEGNI_DOPO_MS    60000
+#define BATTERIA_SPEGNI_MV_MAX     3800
+#define BATTERIA_SPEGNI_AVVISO_MS  4000   // il tempo di leggere "mi spengo"
+static void cura_batteria(void)
+{
+    static bool avvisata = false;      // avviso gia' dato in questa discesa
+    static bool da_scrivere = false;   // scritta ancora da mostrare
+    static int di_fila = 0;            // letture di fila da batteria scarica
+    const int p = batt.percento;
+    if (p < 0) return;
+    if (batt.cavo || p >= BATTERIA_RIARMO_PERCENTO) { avvisata = false; da_scrivere = false; }
+    else if (p <= BATTERIA_BASSA_PERCENTO && !avvisata) { avvisata = true; da_scrivere = true; lampo(true); }
+    if (da_scrivere && !voce_occupata && !scarico_in_corso) {
+        char riga[48];
+        snprintf(riga, sizeof riga, "Batteria al %d%%: mettilo in carica", p);
+        fascia(riga);
+        da_scrivere = false;
+    }
+    const bool scarica = !batt.cavo && p <= BATTERIA_SPEGNI_PERCENTO && batt.mv > 0 && batt.mv <= BATTERIA_SPEGNI_MV_MAX;
+    di_fila = (scarica && adesso_ms() >= BATTERIA_SPEGNI_DOPO_MS) ? di_fila + 1 : 0;
+    if (di_fila < BATTERIA_SPEGNI_LETTURE || scarico_in_corso) return;
+    ESP_LOGW(TAG, "batteria al %d%% (%d mV) per %d letture di fila: mi spengo", p, batt.mv, di_fila);
+    di_fila = 0;   // se non si spegne si ricomincia a contare
+    fascia("Batteria scarica, mi spengo");
+    lampo(true);
+    vTaskDelay(pdMS_TO_TICKS(BATTERIA_SPEGNI_AVVISO_MS));
+    // Messo in carica mentre leggeva, o aggiornamento partito: si resta accesi.
+    batteria_t ora;
+    batteria_leggi(&ora);
+    if (scarico_in_corso || ora.cavo || ora.percento < 0) { fascia("Batteria scarica: resto acceso per ora"); return; }
+    bsp_lcd_brightness_set(0);
+    bsp_system_shutdown();
+    vTaskDelay(pdMS_TO_TICKS(1000));   // qui solo se l'alimentazione non si e' tolta
+    if (schermo_acceso) bsp_lcd_brightness_set(LUMINOSITA);
+    errore("batteria", "Spegnimento non riuscito: mettilo in carica");
+}
+
 static void veglia(void *arg)
 {
     (void)arg;
@@ -1762,7 +1814,7 @@ static void veglia(void *arg)
         if (t - stato_ms >= STATO_OGNI_MS && schermo_acceso) aggiorna_bloccato();   // a schermo spento la aggiorna il risveglio
         risposta_vista_controlla_bloccato(t);
         lvgl_port_unlock();
-        if (!batteria_ms || t - batteria_ms >= BATTERIA_OGNI_MS) { batteria_ms = t ? t : 1; batteria_leggi(&batt); }
+        if (!batteria_ms || t - batteria_ms >= BATTERIA_OGNI_MS) { batteria_ms = t ? t : 1; batteria_leggi(&batt); cura_batteria(); }
         if (t - stato_ms < STATO_OGNI_MS) continue;
         stato_ms = t;
         const time_t ora = time(NULL);
