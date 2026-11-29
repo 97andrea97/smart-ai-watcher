@@ -1,0 +1,91 @@
+# Compila il firmware del SenseCAP Watcher e lo lascia come file scaricabili.
+# Parte SOLO dai push sul ramo main e a mano: nessun innesco da pull request, cosi' nessuno dall'esterno puo' far girare
+# codice qui. Il lavoro che compila ha solo permessi di lettura e nessun segreto.
+# Tutto a versione fissata per impronta, verificato il 29/11/2026:
+#   - immagine ufficiale Espressif espressif/idf:v5.2.1 (06/03/2024; impronta dall'API pubblica di Docker Hub,
+#     hub.docker.com/v2/repositories/espressif/idf/tags/v5.2.1), la versione con cui Seeed compila il firmware di fabbrica
+#     (README del repository Seeed: "we're using the latest version v5.2.1");
+#   - actions/checkout v7.0.1 e actions/upload-artifact v7.0.2, di GitHub, alle stesse impronte del firmware dell'orologio.
+# NESSUNA immagine unica da scrivere a 0x0: la prima partizione (nvsfactory, 0x9000, 200K) tiene i dati di fabbrica del
+# Watcher e non va mai sovrascritta. Escono i pezzi separati con i loro indirizzi (flash_args, tabella_partizioni.txt):
+# bootloader, tabella delle partizioni, ota_data_initial, programma; ognuno con la sua sha256.
+# Il secondo lavoro, "pubblica", mette i file in una release fw-<commit>: da li' il Watcher scarica l'aggiornamento via wifi,
+# controllando l'impronta che gli manda il PC (pc/firmware.mjs, file smart-ai-watcher-wifi.bin). E' l'unico lavoro che puo'
+# scrivere nel repository, e non compila niente: prende i file del primo.
+name: Firmware Watcher
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compila:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: espressif/idf:v5.2.1@sha256:bc7b366f9b86cf0811b3ddb439acfaa2569ca2418dcdd6593fe04672f9c4d3a7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compila
+        shell: bash
+        env:
+          VERSIONE_FIRMWARE: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          export VERSIONE_FIRMWARE="${VERSIONE_FIRMWARE:0:7}"
+          . "$IDF_PATH/export.sh"
+          idf.py --version
+          idf.py set-target esp32s3 build
+          mkdir -p uscita
+          cp build/bootloader/bootloader.bin uscita/
+          cp build/partition_table/partition-table.bin uscita/
+          cp build/ota_data_initial.bin uscita/
+          cp build/smart_ai_watcher.bin uscita/smart-ai-watcher-wifi.bin
+          cp build/flash_args uscita/flash_args.txt
+          python "$IDF_PATH/components/partition_table/gen_esp32part.py" build/partition_table/partition-table.bin > uscita/tabella_partizioni.txt
+          cp dependencies.lock uscita/
+          cp sdkconfig uscita/sdkconfig.txt
+          cd uscita
+          for f in bootloader.bin partition-table.bin ota_data_initial.bin smart-ai-watcher-wifi.bin; do
+            sha256sum "$f" | tee "$f.sha256"
+          done
+          cat flash_args.txt tabella_partizioni.txt
+          ls -l
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: firmware-watcher
+          path: uscita/
+          if-no-files-found: error
+          retention-days: 30
+
+  pubblica:
+    needs: compila
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Release fw-<commit> con i file compilati
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n firmware-watcher -D uscita
+          ls -l uscita
+          gh release create "fw-${GITHUB_SHA:0:7}" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Firmware ${GITHUB_SHA:0:7}" --notes "Compilato da $GITHUB_SHA. Indirizzi in flash_args.txt e tabella_partizioni.txt: niente a 0x9000 (nvsfactory)." \
+            uscita/bootloader.bin uscita/bootloader.bin.sha256 \
+            uscita/partition-table.bin uscita/partition-table.bin.sha256 \
+            uscita/ota_data_initial.bin uscita/ota_data_initial.bin.sha256 \
+            uscita/smart-ai-watcher-wifi.bin uscita/smart-ai-watcher-wifi.bin.sha256 \
+            uscita/flash_args.txt uscita/tabella_partizioni.txt uscita/sdkconfig.txt uscita/dependencies.lock
