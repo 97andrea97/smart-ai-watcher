@@ -18,7 +18,8 @@ tutto cio' che si legge o si tocca sta nel rettangolo centrale da 300 px, dentro
 - **Tieni premuta la rotella** e parla (anche a schermo spento e da bloccato); rilascia e il messaggio parte (a pezzi mentre
   parli). Nessuna luce mentre si parla.
 - **Schermata dell'assistente** (da sbloccato): FATTO, A LAVORO, IN CODA, DOMANDE coi colori dell'app, conteggi, voci come
-  righe (codice e parole chiave; un tocco apre il contesto), "+N", **Letto** (tutto o una voce). Sopra, le richieste di
+  righe (sigla o codice e parole chiave; un tocco apre il contesto), "+N", **Letto** (tutto o una voce). Dal 02/12/2026 come
+  l'app: le scelte pronte sotto una domanda (un tocco risponde), la sezione AZIONI TUE con "nasce da F3" e **Fatto**. Sopra, le richieste di
   approvazione; sotto il messaggio **Ripeti, Pausa, Velocizza** (1, 1,25, 1,5, 2, salvata). Si aggiorna da sola ogni 30 s a
   schermo acceso; dopo 4 s in vista conta come vista.
 - **Risposta**: nel pannello sopra la schermata, con i tempi in cima, Ripeti/Pausa/Velocizza e Chiudi.
