@@ -58,6 +58,12 @@ void memoria_imposta_consumo(int m);
 #define VELOCITA_N 4
 int memoria_velocita(void);            // 0 (velocita' 1) se non salvata
 void memoria_imposta_velocita(int v);
+// Chi risponde ai messaggi nuovi (02/12/2026 sera, come l'orologio e la scelta Claude | Locale dell'app): Claude, oppure il
+// modello locale sul PC. Vale solo se il PC lo offre (campo `loc` del punto); di partenza Claude.
+#define MOTORE_CLAUDE 0
+#define MOTORE_LOCALE 1
+int memoria_motore(void);              // MOTORE_CLAUDE se non salvato
+void memoria_imposta_motore(int m);
 // Segreto dell'approvatore (come l'orologio): 64 esadecimali minuscoli, solo qui. false se non c'e' (o e' rovinato).
 bool memoria_segreto_approva(char hex[65]);
 bool memoria_imposta_segreto_approva(const char *hex);   // false se non scritto

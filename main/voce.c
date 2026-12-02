@@ -204,7 +204,7 @@ size_t voce_riduci(const int16_t *x, size_t n, int16_t *y)
 bool voce_giro_apri(voce_giro_t *g)
 {
     memset(g, 0, sizeof *g);
-    g->cap_json = 4 * ((VOCE_PEZZO_BYTE + 2) / 3) + 160;
+    g->cap_json = 4 * ((VOCE_PEZZO_BYTE + 2) / 3) + 160 + VOCE_EXTRA_CAP;
     g->json = heap_caps_malloc(g->cap_json, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!g->json) { ESP_LOGE(TAG, "memoria per il pezzo"); return false; }
     if (voce_pc_ima) {
@@ -233,12 +233,13 @@ ponte_esito_t voce_giro_pezzo(voce_giro_t *g, const int16_t *pcm, size_t campion
     if (g->ima) {
         lung = adpcm_codifica(pcm, campioni, &g->ind, g->adpcm);
         dati = g->adpcm;
-        h = snprintf(g->json, g->cap_json, "{\"t\":\"voce\",\"r\":\"%s\",\"i\":%d,\"fine\":%s,\"hz\":%d,\"cod\":\"ima\",\"n\":%u,\"pcm\":\"",
-                     g->r, g->i, fine ? "true" : "false", VOCE_HZ, (unsigned)campioni);
+        h = snprintf(g->json, g->cap_json, "{\"t\":\"voce\"%s,\"r\":\"%s\",\"i\":%d,\"fine\":%s,\"hz\":%d,\"cod\":\"ima\",\"n\":%u,\"pcm\":\"",
+                     fine ? g->extra : "", g->r, g->i, fine ? "true" : "false", VOCE_HZ, (unsigned)campioni);
     } else {
-        h = snprintf(g->json, g->cap_json, "{\"t\":\"voce\",\"r\":\"%s\",\"i\":%d,\"fine\":%s,\"hz\":%d,\"pcm\":\"",
-                     g->r, g->i, fine ? "true" : "false", VOCE_HZ);
+        h = snprintf(g->json, g->cap_json, "{\"t\":\"voce\"%s,\"r\":\"%s\",\"i\":%d,\"fine\":%s,\"hz\":%d,\"pcm\":\"",
+                     fine ? g->extra : "", g->r, g->i, fine ? "true" : "false", VOCE_HZ);
     }
+    if (h < 0 || (size_t)h >= g->cap_json) return PONTE_ERRORE;
     size_t scritti = 0;
     if (h < 0 || mbedtls_base64_encode((unsigned char *)g->json + h, g->cap_json - (size_t)h - 3, &scritti, dati, lung) != 0) return PONTE_ERRORE;
     memcpy(g->json + h + scritti, "\"}", 3);
@@ -253,11 +254,12 @@ ponte_esito_t voce_giro_pezzo(voce_giro_t *g, const int16_t *pcm, size_t campion
     return esito;
 }
 
-ponte_esito_t voce_spedisci(const int16_t *pcm, size_t campioni, char *risposta, size_t cap)
+ponte_esito_t voce_spedisci(const int16_t *pcm, size_t campioni, const char *extra, char *risposta, size_t cap)
 {
     if (campioni == 0) return PONTE_ERRORE;
     voce_giro_t g;
     if (!voce_giro_apri(&g)) return PONTE_ERRORE;
+    if (extra) snprintf(g.extra, sizeof g.extra, "%s", extra);
     const size_t per_pezzo = VOCE_PEZZO_BYTE / 2;
     ponte_esito_t esito = PONTE_ERRORE;
     for (size_t da = 0; da < campioni; da += per_pezzo) {

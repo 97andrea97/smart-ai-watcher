@@ -235,6 +235,24 @@ void memoria_imposta_velocita(int v)
     nvs_close(h);
 }
 
+// Chi risponde ai messaggi nuovi (02/12/2026 sera): MOTORE_CLAUDE o MOTORE_LOCALE, di partenza Claude.
+int memoria_motore(void)
+{
+    nvs_handle_t h;
+    uint8_t m = MOTORE_CLAUDE;
+    if (apri(NVS_READONLY, &h)) { nvs_get_u8(h, "motore", &m); nvs_close(h); }
+    return m == MOTORE_LOCALE ? MOTORE_LOCALE : MOTORE_CLAUDE;
+}
+
+void memoria_imposta_motore(int m)
+{
+    nvs_handle_t h;
+    if ((m != MOTORE_CLAUDE && m != MOTORE_LOCALE) || !apri(NVS_READWRITE, &h)) return;
+    nvs_set_u8(h, "motore", (uint8_t)m);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
 // Segreto dell'approvatore (come l'orologio, PROTOCOLLO.md del PC "Approvazioni dall'orologio"): 64 esadecimali minuscoli,
 // generati qui e tenuti solo qui. Si scrive PRIMA di mandarlo al PC; non va mai nel registro ne' sullo schermo.
 bool memoria_segreto_approva(char hex[65])

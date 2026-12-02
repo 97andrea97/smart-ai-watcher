@@ -46,8 +46,12 @@ const char *voce_errore(void);
 long voce_registra(int16_t *pcm, size_t max_campioni, bool (*continua)(void));
 // Campioni gia' scritti in `pcm` dalla registrazione in corso, per mandarli mentre si registra.
 extern volatile size_t voce_campioni_pronti;
-// Manda tutta la registrazione al PC a pezzi; solo l'ultimo aspetta la risposta, che finisce in `risposta`.
-ponte_esito_t voce_spedisci(const int16_t *pcm, size_t campioni, char *risposta, size_t cap);
+// Campi in piu' dell'ultimo pezzo (02/12/2026 sera, come l'orologio; PROTOCOLLO.md del PC "Risposte e motore dal dispositivo"): a
+// chi risponde (`,"f":"<id>","g":"D1"`) o quale motore (`,"mod":"locale"`). Comincia con la virgola; vuoto = come prima.
+#define VOCE_EXTRA_CAP 80
+// Manda tutta la registrazione al PC a pezzi; solo l'ultimo aspetta la risposta, che finisce in `risposta`. `extra`: i campi in
+// piu' dell'ultimo pezzo, o NULL.
+ponte_esito_t voce_spedisci(const int16_t *pcm, size_t campioni, const char *extra, char *risposta, size_t cap);
 // Un giro di pezzi: stesso id `r`, indice che cresce, JSON nella PSRAM.
 typedef struct {
     char r[9];
@@ -58,6 +62,7 @@ typedef struct {
     uint8_t ind;          // indice del passo ADPCM alla fine del pezzo prima
     uint8_t *adpcm;       // pezzo codificato, nella PSRAM
     uint32_t byte_inviati, ms_invio;   // per la banda in salita (telemetria)
+    char extra[VOCE_EXTRA_CAP];        // i campi in piu' dell'ultimo pezzo; voce_giro_apri lo lascia vuoto
 } voce_giro_t;
 bool voce_giro_apri(voce_giro_t *g);
 // Manda `campioni` (al massimo VOCE_PEZZO_BYTE / 2) come pezzo successivo del giro; con fine=true aspetta la risposta.
