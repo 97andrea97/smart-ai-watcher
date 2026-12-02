@@ -71,3 +71,16 @@ void ponte_pulisci(void);
 
 // Wifi senza risparmio energetico (true) durante un giro di voce, poi di nuovo col risparmio di default (false).
 void rete_veloce(bool si);
+
+// Wifi spenta a schermo spento (02/12/2026, consumo Risparmio). rete_dormi la spegne del tutto (esp_wifi_stop) se nessuno
+// scambio e' in corso, l'ultimo e' finito da almeno 3 s e la schermata Wifi e' chiusa; false se non si puo' adesso.
+// rete_sveglia la riaccende (la chiamano lo schermo che si accende, la rotella premuta per registrare e ogni scambio col
+// ponte); false se non riesce, e si riprova alla chiamata dopo. Spenta, rete_fase() dice RETE_SPENTA. Al risveglio si prova
+// subito l'ultima rete buona, senza scansione; se non va, la scelta di sempre.
+bool rete_dormi(void);
+bool rete_sveglia(void);
+bool rete_dorme(void);
+// Da chiamare spesso (main.c, veglia): fa partire la scansione diradata quando la sua attesa e' finita.
+// Dopo un giro senza collegamento (hotspot spento) la scansione dopo aspetta 1, 2, 3, poi 5 s: prima ripartiva subito,
+// con la radio sempre accesa. Un messaggio da mandare la fa partire subito.
+void rete_cura(void);

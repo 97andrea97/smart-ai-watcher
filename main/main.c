@@ -2583,7 +2583,21 @@ static void veglia(void *arg)
         if (t - stato_ms >= STATO_OGNI_MS && schermo_acceso) aggiorna_bloccato();   // a schermo spento la aggiorna il risveglio
         risposta_vista_controlla_bloccato(t);
         richiesta_vista_controlla_bloccato(t);
+        const bool acceso = schermo_acceso;
         lvgl_port_unlock();
+        // Wifi legata allo schermo (02/12/2026, come l'orologio): in Risparmio, a schermo spento e senza lavoro (risposta a voce
+        // attesa, audio, aggiornamento, messaggi in coda, schermata Wifi, programma nuovo non ancora confermato dal PC), si
+        // spegne 3 s dopo l'ultimo scambio (rete_dormi). La riaccendono lo schermo che si accende (rotella, tocco) e la rotella
+        // premuta per registrare, entro questo giro; ogni messaggio da spedire la riaccende da se' (ponte_manda). In ascolto
+        // la tiene accesa.
+        rete_cura();
+        const bool voce_in_giro = tasto_giu || posto.pieno || a >= 0 || voce_occupata || audio_in_uso;
+        if (consumo == CONSUMO_RISPARMIO && !acceso && !voce_in_giro && !scarico_in_corso
+            && uxQueueMessagesWaiting(richieste) == 0 && !wifi_schermo_aperto() && !aggiorna_in_prova()) {
+            rete_dormi();
+        } else if (acceso || voce_in_giro || consumo == CONSUMO_IN_ASCOLTO) {
+            rete_sveglia();
+        }
         if (!batteria_ms || t - batteria_ms >= BATTERIA_OGNI_MS) { batteria_ms = t ? t : 1; batteria_leggi(&batt); cura_batteria(); }
         if (t - stato_ms < STATO_OGNI_MS) continue;
         stato_ms = t;

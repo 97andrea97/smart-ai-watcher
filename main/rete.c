@@ -47,6 +47,7 @@ static int n_reti = 0, rete_corrente = 0;
 static volatile rete_fase_t fase = RETE_SPENTA;
 static esp_netif_t *netif_sta = NULL;
 static uint32_t ora_ms(void);                 // definita sotto, con le misure
+static void chiudi_connessione(void);         // definita sotto, con la connessione al ponte
 static rete_statistiche_t statistiche;        // dall'avvio (rete.h); scrive solo chi ha preso `scambio`, tranne ms_wifi (evento)
 
 // Il motivo vero dell'ultimo "errore di rete" (26/11/2026): su una rete diversa dall'hotspot l'orologio diceva solo
@@ -161,6 +162,28 @@ static uint32_t rifiuti_totali = 0;
 // Ultimo esito per rete salvata (28/11/2026, rete_salvate): -1 mai provata, 0 collegata, altrimenti il motivo. Indici di
 // `reti`; li scrive il gestore degli eventi, li legge la schermata Wifi (interi: una lettura a meta' non esiste).
 static volatile int esito_rete[MAX_RETI];
+// Ricerca che si dirada (02/12/2026, come l'orologio). Prima, con nessuna rete salvata in vista (hotspot spento), si scandiva
+// e si provava di nuovo SUBITO, per sempre: radio sempre accesa, il consumo piu' alto che ci sia. Ora dopo un giro a vuoto si
+// aspetta ATTESE_VUOTO_S[giri] secondi (l'ultima resta), e il giro alla cieca (per le reti nascoste) si fa solo un giro su
+// GIRO_CIECO_OGNI. Si riparte da zero a ogni collegamento, a ogni risveglio (rete_sveglia) e quando cambiano le reti. L'attesa
+// la fa scadere rete_cura(), chiamata da main.c (veglia, ogni 200 ms). Attese brevi: in Risparmio la wifi e' accesa solo a
+// schermo acceso, cioe' quando qualcuno guarda e aspetta; a schermo spento e' spenta (rete_dormi). Assoluti e cautela nostra.
+static const uint8_t ATTESE_VUOTO_S[] = { 1, 2, 3, 5 };
+#define GIRO_CIECO_OGNI 4
+static volatile int giri_a_vuoto = 0;
+static volatile uint32_t scelta_dopo_ms = 0;     // 0 = nessuna scansione in attesa
+static void avvia_scelta(void);
+// Wifi spenta (02/12/2026, rete_dormi e rete_sveglia): vero da quando main.c la spegne a quando un messaggio, lo schermo che si
+// accende (rotella, tocco) o la rotella premuta per registrare la riaccendono. `interruttore` mette in fila spegnimento e
+// accensione, che possono arrivare da compiti diversi.
+static volatile bool dorme = false;
+static SemaphoreHandle_t interruttore = NULL;
+static volatile uint32_t ultimo_scambio_ms = 0;  // fine dell'ultimo scambio col ponte
+// Collegamento diretto (02/12/2026, come l'orologio): all'accensione e a ogni
+// risveglio la prima prova e' l'ultima rete che ha funzionato, subito, senza la scansione di tutti i canali prima (2-3 s
+// risparmiati). Se non va, si scandisce e si sceglie come prima.
+static volatile bool diretta = true;
+static volatile int in_attesa = 0;               // scambi che aspettano il collegamento (ponte_manda)
 
 // Rilegge le reti salvate tenendo, per nome, l'esito di quelle che restano.
 static void rileggi_reti(void)
@@ -218,9 +241,41 @@ static void registra_collegamento(void)
     racconta_rifiuti();
 }
 
+// Un giro finito senza collegamento: si conta e la prossima scansione aspetta (ATTESE_VUOTO_S). La fa partire rete_cura().
+static void aspetta_e_scegli(void)
+{
+    const int g = giri_a_vuoto < 1000 ? giri_a_vuoto + 1 : giri_a_vuoto;
+    giri_a_vuoto = g;
+    const int n = (int)(sizeof ATTESE_VUOTO_S / sizeof ATTESE_VUOTO_S[0]);
+    const uint32_t ms = (uint32_t)ATTESE_VUOTO_S[g - 1 < n ? g - 1 : n - 1] * 1000u;
+    fase = RETE_IN_COLLEGAMENTO;
+    scelta_dopo_ms = (ora_ms() + ms) | 1;   // mai 0, che vuol dire "nessuna attesa"
+    ESP_LOGI(TAG, "giro %d senza collegamento: prossima scansione fra %u s", g, (unsigned)(ms / 1000));
+}
+
+// La prova diretta dell'ultima rete buona (vedi `diretta`); false se non c'e' da fare (gia' fatta, o nessuna rete buona salvata).
+static bool prova_diretta(void)
+{
+    if (!diretta) return false;
+    diretta = false;
+    if (!ultima_buona[0]) return false;
+    for (int j = 0; j < n_reti; j++) {
+        if (strcmp(reti[j].ssid, ultima_buona) != 0) continue;
+        scelta_dopo_ms = 0;
+        n_ordine = 0;   // al rifiuto si va alla scansione (evento, ramo n_ordine == 0)
+        i_ordine = 0;
+        rete_corrente = j;
+        ESP_LOGI(TAG, "provo subito l'ultima rete buona, %s", reti[j].ssid);
+        prova_rete(j);
+        return true;
+    }
+    return false;
+}
+
 // Fa partire la scansione che sceglie la rete. Se il driver non la fa partire, la prossima salvata a giro, come prima.
 static void avvia_scelta(void)
 {
+    scelta_dopo_ms = 0;
     if (n_reti == 0) { fase = RETE_NESSUNA_SALVATA; return; }
     fase = RETE_IN_COLLEGAMENTO;
     n_ordine = 0;
@@ -280,7 +335,8 @@ static void scegli_e_prova(bool ok)
     }
     viste_salvate = ok ? n_ordine : -1;
     if (ok) for (int j = 0; j < n_reti; j++) if (!vista[j]) esito_rete[j] = WIFI_REASON_NO_AP_FOUND;
-    if (n_ordine == 0) {   // nessuna salvata in vista: un giro alla cieca, dall'ultima buona
+    if (n_ordine == 0) {   // nessuna salvata in vista: un giro alla cieca, dall'ultima buona, ma solo ogni GIRO_CIECO_OGNI giri
+        if (giri_a_vuoto % GIRO_CIECO_OGNI != 0) { aspetta_e_scegli(); return; }
         int primo = 0;
         for (int j = 0; j < n_reti; j++) if (strcmp(reti[j].ssid, ultima_buona) == 0) primo = j;
         for (int j = 0; j < n_reti; j++) ordine[n_ordine++] = (uint8_t)((primo + j) % n_reti);
@@ -294,9 +350,10 @@ static void evento(void *arg, esp_event_base_t base, int32_t id, void *dati)
 {
     (void)arg;
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        if (n_reti > 0 && !pausa) avvia_scelta();
+        if (n_reti > 0 && !pausa && !dorme && !prova_diretta()) avvia_scelta();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         xEventGroupClearBits(eventi, BIT_COLLEGATA);
+        if (dorme) { fase = RETE_SPENTA; return; }   // l'abbiamo spenta noi (rete_dormi): niente nuovi giri
         if (scollega_e_prova) { scollega_e_prova = false; n_ordine = 0; prova_rete(rete_corrente); return; }
         const bool era_collegata = fase == RETE_COLLEGATA;
         int perche = dati ? ((wifi_event_sta_disconnected_t *)dati)->reason : 0;
@@ -313,9 +370,14 @@ static void evento(void *arg, esp_event_base_t base, int32_t id, void *dati)
         if (scelta_in_corso) return;                           // la scansione di scelta e' gia' partita: decide lei
         segna_rifiuto(perche);
         // Un collegamento caduto, o il giro finito: si guarda di nuovo cosa c'e' in vista. Altrimenti la prossima del giro.
+        // Un giro finito senza collegamento aspetta prima di scandire di nuovo (aspetta_e_scegli); un collegamento caduto no.
         if (!era_collegata && i_ordine + 1 < n_ordine) {
             rete_corrente = ordine[++i_ordine];
             prova_rete(rete_corrente);
+        } else if (!era_collegata && n_ordine == 0) {
+            avvia_scelta();   // era una prova fuori dal giro (diretta, o dopo nuove reti): si scandisce subito
+        } else if (!era_collegata) {
+            aspetta_e_scegli();
         } else {
             avvia_scelta();
         }
@@ -323,6 +385,7 @@ static void evento(void *arg, esp_event_base_t base, int32_t id, void *dati)
         const bool ok = dati && ((wifi_event_sta_scan_done_t *)dati)->status == 0;
         const uint32_t fino = scarta_fino;
         scarta_fino = 0;
+        if (dorme) { scelta_in_corso = false; esp_wifi_clear_ap_list(); return; }   // fermata dallo spegnimento (rete_dormi)
         if (fino && (int32_t)(ora_ms() - fino) < 0) { esp_wifi_clear_ap_list(); return; }   // la nostra, fermata da rete_pausa
         if (scelta_in_corso) {
             scelta_in_corso = false;
@@ -336,6 +399,8 @@ static void evento(void *arg, esp_event_base_t base, int32_t id, void *dati)
         dns_di_ripiego();   // prima di dichiararsi collegata: il primo scambio ha gia' il secondo DNS
         if (statistiche.ms_wifi == 0) statistiche.ms_wifi = ora_ms();
         fase = RETE_COLLEGATA;
+        giri_a_vuoto = 0;
+        scelta_dopo_ms = 0;
         if (provando_nuova) { provando_nuova = false; esito_nuova = 0; }
         if (rete_corrente < n_reti) esito_rete[rete_corrente] = 0;
         ESP_LOGI(TAG, "collegato a %s", reti[rete_corrente].ssid);
@@ -349,6 +414,7 @@ void rete_avvia(void)
 {
     eventi = xEventGroupCreate();
     scambio = xSemaphoreCreateMutex();
+    interruttore = xSemaphoreCreateMutex();
     ESP_ERROR_CHECK(esp_netif_init());
     // Ora dal wifi (25/11/2026): SNTP di ESP-IDF, si sincronizza da solo quando c'e' rete. Fuso di Roma con l'ora legale
     // (regola POSIX: ultima domenica di marzo e di ottobre).
@@ -371,9 +437,94 @@ void rete_avvia(void)
     ESP_ERROR_CHECK(esp_wifi_start());
 }
 
+// ---- wifi spenta a schermo spento (02/12/2026) ------------------------------------------------------
+// Come l'orologio (richiesta del 02/12/2026): in Risparmio, a schermo spento, il Watcher si comporta quasi da spento e guarda se
+// ci sono novita' solo quando lo schermo si riaccende o si manda un messaggio a voce. La wifi collegata, anche col suo risparmio
+// (WIFI_PS_MIN_MODEM), riceve i beacon dell'hotspot di continuo; spenta (esp_wifi_stop) la radio non consuma. Chi decide
+// quando e' main.c (veglia).
+// QUIETE_MS: dopo uno scambio col ponte la wifi resta accesa ancora un po', perche' spesso ne segue un altro (punto, visto,
+// richieste). 3 s come l'orologio: wifi legata allo schermo, resta accesa solo per una risposta a voce che si sta aspettando.
+// Assoluto e cautela nostra.
+#define QUIETE_MS 3000
+
+bool rete_dormi(void)
+{
+    if (dorme) return true;
+    if (!interruttore || pausa || provando_nuova || in_attesa > 0) return false;   // schermata Wifi, rete nuova in prova, scambio che aspetta
+    if (ultimo_scambio_ms && (uint32_t)(ora_ms() - ultimo_scambio_ms) < QUIETE_MS) return false;
+    if (xSemaphoreTake(scambio, 0) != pdTRUE) return false;                  // uno scambio in corso
+    xSemaphoreTake(interruttore, portMAX_DELAY);
+    // Arrivato intanto: uno scambio che aspetta, la schermata Wifi, o un risveglio appena fatto (rete_sveglia segna l'ora).
+    if (in_attesa > 0 || pausa || (ultimo_scambio_ms && (uint32_t)(ora_ms() - ultimo_scambio_ms) < QUIETE_MS)) {
+        xSemaphoreGive(interruttore);
+        xSemaphoreGive(scambio);
+        return false;
+    }
+    chiudi_connessione();
+    dorme = true;   // prima dello stop: gli eventi di disconnessione e di fine scansione che seguono non fanno nuovi giri
+    scelta_dopo_ms = 0;
+    scelta_in_corso = false;
+    xEventGroupClearBits(eventi, BIT_COLLEGATA);
+    const esp_err_t e = esp_wifi_stop();
+    fase = RETE_SPENTA;
+    xSemaphoreGive(interruttore);
+    xSemaphoreGive(scambio);
+    if (e != ESP_OK) ESP_LOGW(TAG, "wifi non spenta: %s", esp_err_to_name(e));
+    else ESP_LOGI(TAG, "wifi spenta (schermo spento, Risparmio)");
+    return e == ESP_OK;
+}
+
+bool rete_sveglia(void)
+{
+    // Sempre col mutex, anche quando non dorme: chi passa di qui (ponte_manda) poi deve trovare la wifi accesa, e rete_dormi
+    // ricontrolla `in_attesa` sotto lo stesso mutex.
+    if (!interruttore) return true;
+    xSemaphoreTake(interruttore, portMAX_DELAY);
+    bool ok = true;
+    if (dorme) {
+        giri_a_vuoto = 0;
+        diretta = true;  // al risveglio, prima l'ultima rete buona
+        fase = n_reti ? RETE_IN_COLLEGAMENTO : RETE_NESSUNA_SALVATA;
+        dorme = false;   // prima dello start: l'evento di partenza fa partire la scelta della rete
+        const esp_err_t e = esp_wifi_start();
+        if (e != ESP_OK) {   // di solito memoria interna: si riprova alla prossima chiamata (veglia ogni 200 ms, ponte_manda)
+            static uint32_t avvisato_ms = 0;
+            dorme = true;
+            fase = RETE_SPENTA;
+            ok = false;
+            if (!avvisato_ms || (uint32_t)(ora_ms() - avvisato_ms) > 10000) {   // una riga ogni 10 s, non a ogni tentativo
+                avvisato_ms = ora_ms() | 1;
+                ESP_LOGW(TAG, "wifi non riaccesa: %s", esp_err_to_name(e));
+            }
+        } else {
+            ultimo_scambio_ms = ora_ms() | 1;   // appena riaccesa non si rispegne per QUIETE_MS (rete_dormi)
+            ESP_LOGI(TAG, "wifi riaccesa");
+        }
+    }
+    xSemaphoreGive(interruttore);
+    return ok;
+}
+
+bool rete_dorme(void) { return dorme; }
+
+// Fa partire la scansione in attesa, una volta sola anche se la chiedono due compiti insieme (rete_cura e ponte_manda).
+static void scelta_in_attesa(bool subito)
+{
+    uint32_t dopo = scelta_dopo_ms;
+    if (!dopo || dorme || pausa || fase == RETE_COLLEGATA || (!subito && (int32_t)(ora_ms() - dopo) < 0)) return;
+    if (!__atomic_compare_exchange_n(&scelta_dopo_ms, &dopo, 0u, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return;
+    if (subito) giri_a_vuoto = 0;
+    avvia_scelta();
+}
+
+void rete_cura(void) { scelta_in_attesa(false); }
+
 void rete_ricarica(void)
 {
     rileggi_reti();
+    giri_a_vuoto = 0;
+    scelta_dopo_ms = 0;
+    if (dorme) { rete_sveglia(); return; }   // spenta: la riaccensione sceglie gia' fra le reti appena rilette
     rete_corrente = 0;
     n_ordine = 0;            // l'ordine di prima non vale piu': dopo questa prova si scandisce di nuovo
     esp_wifi_disconnect();   // l'evento di disconnessione fa ripartire il giro con le reti nuove
@@ -386,9 +537,11 @@ void rete_ricarica(void)
 void rete_pausa(bool si)
 {
     if (si) {
+        rete_sveglia();   // la schermata scandisce: la wifi deve essere accesa (02/12/2026)
         provando_nuova = false;
         scollega_e_prova = false;
         pausa = true;
+        scelta_dopo_ms = 0;
         if (scelta_in_corso) {   // la nostra scansione si ferma: la sua fine (entro un secondo) non e' della schermata
             scelta_in_corso = false;
             scarta_fino = ora_ms() + 1000;
@@ -399,7 +552,8 @@ void rete_pausa(bool si)
     }
     if (!pausa) return;   // dopo "Salva" il giro e' gia' ripartito
     pausa = false;
-    if (fase != RETE_COLLEGATA && n_reti > 0) avvia_scelta();
+    giri_a_vuoto = 0;
+    if (!dorme && fase != RETE_COLLEGATA && n_reti > 0) avvia_scelta();
 }
 
 void rete_ricarica_prima(const char *ssid)
@@ -407,6 +561,8 @@ void rete_ricarica_prima(const char *ssid)
     rileggi_reti();
     rete_corrente = 0;
     for (int i = 0; i < n_reti; i++) if (strcmp(reti[i].ssid, ssid) == 0) rete_corrente = i;
+    giri_a_vuoto = 0;   // la rete nuova non eredita le attese della ricerca di prima
+    scelta_dopo_ms = 0;
     n_ordine = 0;   // se la nuova non va, si scandisce e si sceglie fra le salvate
     esito_nuova = -1;
     provando_nuova = n_reti > 0;
@@ -742,11 +898,26 @@ ponte_esito_t ponte_manda(const char *json, size_t lung_json, bool attendi, char
     if (!memoria_ponte(base, sizeof base) || !memoria_gettone(gettone, sizeof gettone) || !memoria_chiave(chiave)) {
         return PONTE_NON_ABBINATO;
     }
+    // Wifi spenta a schermo spento (02/12/2026): un messaggio la riaccende. Se l'attesa di una scansione diradata e' in corso,
+    // si scandisce subito: qualcuno aspetta.
+    // `in_attesa` tiene accesa la wifi (rete_dormi) mentre qui si aspetta il collegamento, prima di prendere `scambio`.
+    __atomic_add_fetch(&in_attesa, 1, __ATOMIC_SEQ_CST);
+    // Se non riparte (memoria interna), qualche tentativo ravvicinato invece di aspettare un minuto a wifi spenta.
+    bool sveglia = rete_sveglia();
+    for (int i = 0; i < 6 && !sveglia; i++) { vTaskDelay(pdMS_TO_TICKS(500)); sveglia = rete_sveglia(); }
+    if (!sveglia) {
+        __atomic_sub_fetch(&in_attesa, 1, __ATOMIC_SEQ_CST);
+        segna_motivo("memoria", "wifi non riaccesa");
+        return PONTE_ERRORE;
+    }
+    scelta_in_attesa(true);
     // Senza reti salvate non c'e' niente da aspettare. Altrimenti fino a ATTESA_WIFI_MS: chi chiama scrive intanto
     // "Wifi in collegamento" (main.c). Prima erano 20 s, e la wifi arrivava a 27 e a 74 s dall'avvio (27/11/2026).
-    if (fase == RETE_NESSUNA_SALVATA || !rete_attendi(ATTESA_WIFI_MS)) return PONTE_SENZA_RETE;
+    const bool senza_rete = fase == RETE_NESSUNA_SALVATA || !rete_attendi(ATTESA_WIFI_MS);
+    if (senza_rete) { __atomic_sub_fetch(&in_attesa, 1, __ATOMIC_SEQ_CST); return PONTE_SENZA_RETE; }
 
     xSemaphoreTake(scambio, portMAX_DELAY);
+    __atomic_sub_fetch(&in_attesa, 1, __ATOMIC_SEQ_CST);   // da qui la wifi la tiene accesa `scambio`
     if (collegata_da_registrare) { collegata_da_registrare = false; registra_collegamento(); }
     motivo[0] = 0;
     memset(&misura, 0, sizeof misura);
@@ -814,6 +985,7 @@ fine:
     free(busta);
     free(dati);
     memset(chiave, 0, sizeof chiave);
+    ultimo_scambio_ms = ora_ms() | 1;
     xSemaphoreGive(scambio);
     return esito;
 }
