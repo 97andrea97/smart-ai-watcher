@@ -617,14 +617,18 @@ static uint32_t punto_chiesto_ms = 0;                 // solo veglia
 static uint32_t punto_mostrato_ms = 0;                // solo veglia
 static volatile bool punto_visto_mandato = false;
 static char punto_annunciato[33];                     // solo il dialogo: l'ultimo id letto da solo o segnalato con la luce
+static bool punto_forza = false;                      // solo il dialogo: il prossimo punto si ridisegna anche se uguale (dopo un Letto)
 
 static void copia(char *dst, size_t cap, const cJSON *x) { snprintf(dst, cap, "%s", cJSON_IsString(x) ? x->valuestring : ""); }
+
+static void ricorda_aperta(int k, bool apri);   // piu' sotto, dopo sigla_voce
 
 // Apre o chiude il contesto della voce k e, in un esito, il suo Rispondi (che sta col contesto, come nell'app). Blocco preso.
 static void apri_voce(int k, bool apri)
 {
     if (p_voce[k]) visibile(p_voce[k], apri);
     if (k / PUNTO_VOCI == SEZ_FATTO && p_risp[k]) visibile(p_risp[k], apri);
+    ricorda_aperta(k, apri);
 }
 
 static void tocco_voce_punto(lv_event_t *e)
@@ -638,6 +642,30 @@ static void tocco_voce_punto(lv_event_t *e)
 
 // La sigla con cui una voce si nomina: il codice (D1, A1) o la sigla (F1).
 static const char *sigla_voce(const voce_punto_t *v) { return v->c[0] ? v->c : v->g; }
+
+// Le voci aperte restano aperte quando la schermata si ridisegna (come l'app 94, 30/11/2026: "mentre la sto leggendo si richiude da
+// sola", e come l'orologio): la chiave e' l'id del messaggio con la sigla, come VISTA_APERTE nell'app. Al ridisegno si riaprono e la
+// prima resta in vista; una voce che non c'e' piu' si dimentica. Col blocco di LVGL preso.
+#define APERTE_N (PUNTO_SEZIONI * PUNTO_VOCI)
+static char aperte[APERTE_N][41];
+static char disegnato_id[33];                         // l'id del punto disegnato l'ultima volta: stesso punto, stessa posizione
+
+static void chiave_voce(const voce_punto_t *v, char *out, size_t cap) { snprintf(out, cap, "%.32s%.7s", v->id, sigla_voce(v)); }
+
+static void ricorda_aperta(int k, bool apri)
+{
+    if (!punto || k < 0 || k >= APERTE_N) return;
+    const voce_punto_t *v = &punto->v[k / PUNTO_VOCI][k % PUNTO_VOCI];
+    if (!v->id[0] && !sigla_voce(v)[0]) return;   // senza id ne' sigla non c'e' una chiave che resti
+    char c[41];
+    chiave_voce(v, c, sizeof c);
+    int libera = -1;
+    for (int j = 0; j < APERTE_N; j++) {
+        if (strcmp(aperte[j], c) == 0) { if (!apri) aperte[j][0] = 0; return; }
+        if (!aperte[j][0] && libera < 0) libera = j;
+    }
+    if (apri && libera >= 0) snprintf(aperte[libera], sizeof aperte[libera], "%s", c);
+}
 
 // Scritte e colori dei tasti Rispondi secondo la voce scelta (risp_id, risp_sigla). Col blocco di LVGL preso.
 static void aggiorna_rispondi_bloccato(void)
@@ -710,7 +738,8 @@ static void tocco_letto_tutto(lv_event_t *e)
     char json[96];
     snprintf(json, sizeof json, "{\"t\":\"punto_letto\",\"id\":\"%.32s\"}", punto->id);
     luce_spegni(LUCE_PUNTO);
-    spedisci(json);
+    // Letto toglie subito (come l'app 87): le voci di FATTO spariscono al tocco; la schermata vera arriva col punto chiesto dopo.
+    if (spedisci(json)) for (int i = 0; i < PUNTO_VOCI; i++) if (p_riga[SEZ_FATTO * PUNTO_VOCI + i]) visibile(p_riga[SEZ_FATTO * PUNTO_VOCI + i], false);
 }
 
 static void tocco_letto_voce(lv_event_t *e)
@@ -722,7 +751,7 @@ static void tocco_letto_voce(lv_event_t *e)
     char json[96];
     snprintf(json, sizeof json, "{\"t\":\"punto_letto\",\"m\":\"%.32s\"}", v->id);
     luce_spegni(LUCE_PUNTO);
-    spedisci(json);
+    if (spedisci(json) && p_riga[k]) visibile(p_riga[k], false);   // sparisce subito, come nell'app 87
 }
 
 // Un tocco su una scelta pronta (02/12/2026): al PC va solo quale (id della domanda e indice), il testo "D1: Si'" lo mette lui dalla
@@ -870,6 +899,8 @@ static void riga_punto(int s, int i)
 // Sopra le sezioni l'ultimo messaggio dell'utente ("Tu: ..."); la scelta Claude | Locale si vede solo se il PC la offre.
 static void disegna_punto_bloccato(void)
 {
+    const bool stesso = disegnato_id[0] && strcmp(disegnato_id, punto->id) == 0;
+    const lv_coord_t prima_y = lv_obj_get_scroll_y(assistente);
     lv_obj_clean(sezioni);
     memset(p_voce, 0, sizeof p_voce);
     memset(p_sc, 0, sizeof p_sc);
@@ -891,7 +922,27 @@ static void disegna_punto_bloccato(void)
     }
     if (!mostrate) lv_label_set_text(scritta_punto(sezioni, &lv_font_montserrat_18, COLORE_TENUE), "Niente di nuovo.");
     aggiorna_rispondi_bloccato();
-    lv_obj_scroll_to_y(assistente, 0, LV_ANIM_OFF);
+    // Le voci che erano aperte si riaprono (in ordine di schermo: la prima fa da ancora); quelle sparite si dimenticano.
+    bool trovata[APERTE_N] = { false };
+    lv_obj_t *ancora = NULL;
+    for (int k = 0; k < APERTE_N; k++) {
+        if (!p_riga[k]) continue;
+        char c[41];
+        chiave_voce(&punto->v[k / PUNTO_VOCI][k % PUNTO_VOCI], c, sizeof c);
+        for (int j = 0; j < APERTE_N; j++) {
+            if (!aperte[j][0] || trovata[j] || strcmp(aperte[j], c) != 0) continue;
+            trovata[j] = true;
+            apri_voce(k, true);
+            if (!ancora) ancora = p_riga[k];
+            break;
+        }
+    }
+    for (int j = 0; j < APERTE_N; j++) if (!trovata[j]) aperte[j][0] = 0;
+    // La voce che si stava leggendo resta in vista; senza voci aperte lo stesso punto resta dov'era, uno nuovo riparte dall'alto.
+    lv_obj_update_layout(assistente);
+    if (ancora) lv_obj_scroll_to_view_recursive(ancora, LV_ANIM_OFF);
+    else lv_obj_scroll_to_y(assistente, stesso ? prima_y : 0, LV_ANIM_OFF);
+    snprintf(disegnato_id, sizeof disegnato_id, "%s", punto->id);
 }
 
 // Dopo un rifiuto del PC (dal dialogo): la domanda torna rispondibile. Prende il blocco di LVGL.
@@ -973,14 +1024,20 @@ static void punto_ricevi(const cJSON *r)
             for (int i = 0; i < q->nv[s]; i++) if (strcmp(q->v[s][i].id, risp_id) == 0 && strcmp(sigla_voce(&q->v[s][i]), risp_sigla) == 0) ancora = true;
         if (!ancora) { risp_id[0] = 0; risp_sigla[0] = 0; lv_label_set_text(l_fascia, "Risposta annullata: la voce non c'e' piu'"); aggiorna_rispondi_bloccato(); }
     }
-    const bool uguale = !punto_mai && strcmp(punto->id, q->id) == 0 && punto->quando == q->quando && punto->letto == q->letto
-                        && punto->rv == q->rv && punto->loc == q->loc && strcmp(punto->u, q->u) == 0;
+    // Uguale solo se uguale in tutto (seconda passata, 02/12/2026 sera, come l'orologio): col solo id, quando e letto restavano sullo
+    // schermo i passi vecchi di un lavoro, le voci tolte con Letto e il tasto Ripeti spento quando la voce arrivava dopo il messaggio
+    // provvisorio (stesso id). Le due copie partono azzerate (memset qui sopra, calloc all'avvio): il confronto byte per byte e' giusto.
+    // punto_forza: dopo un Letto si ridisegna comunque, cosi' una voce nascosta al tocco torna se il PC non l'ha tolta.
+    const bool uguale = !punto_mai && !punto_forza && memcmp(punto, q, sizeof *q) == 0;
+    // "Visto" si rimanda solo per un punto nuovo (come prima: id, quando o letto cambiati), non per un passo in piu' o una voce tolta.
+    const bool nuovo = punto_mai || strcmp(punto->id, q->id) != 0 || punto->quando != q->quando || punto->letto != q->letto;
+    punto_forza = false;
     if (!uguale) {
         punto_nuovo = punto;
         punto = q;
         punto_mai = false;
         disegna_punto_bloccato();
-        punto_visto_mandato = false;
+        if (nuovo) punto_visto_mandato = false;
     }
     const bool pannello_aperto = in_vista(pannello_voce);
     lvgl_port_unlock();
@@ -1605,8 +1662,10 @@ static void gestisci_risposta(const char *inviato, const char *testo)
         if (!ok && strcmp(motivo, "bloccato") == 0) bloccato_ora();
         else if (strstr(inviato, "\"punto\"")) { if (ok) punto_ricevi(r); }
         else if (strstr(inviato, "\"punto_letto\"")) {
-            if (ok) spedisci_come("{\"t\":\"punto\"}", true);
-            else { snprintf(riga, sizeof riga, "Letto: il PC dice %.60s", motivo); errore("punto", riga); }
+            // La voce si e' nascosta al tocco: il punto che arriva si ridisegna in ogni caso (tolta davvero, o di nuovo in vista se no).
+            punto_forza = true;
+            spedisci_come("{\"t\":\"punto\"}", true);
+            if (!ok) { snprintf(riga, sizeof riga, "Letto: il PC dice %.60s", motivo); errore("punto", riga); }
         }
         // Una scelta pronta o un Fatto (02/12/2026): se il PC li ha presi si richiede il messaggio (la domanda o l'azione escono); se
         // la voce non c'e' piu' ("sparito": risolta altrove) si richiede e basta; altrimenti i tasti tornano accesi e lo dice.

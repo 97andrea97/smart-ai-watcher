@@ -25,7 +25,8 @@ tutto cio' che si legge o si tocca sta nel rettangolo centrale da 300 px, dentro
   "azione A1" portano alla voce; un'azione dice la scadenza; in cima l'ultimo messaggio ("Tu: ..."); il tasto **Risponde:
   Claude / Locale** c'e' solo se il PC ha il modello locale, ed e' ricordato; sotto una risposta modello e velocita'. Sopra, le richieste di
   approvazione; sotto il messaggio **Ripeti, Pausa, Velocizza** (1, 1,25, 1,5, 2, salvata). Si aggiorna da sola ogni 30 s a
-  schermo acceso; dopo 4 s in vista conta come vista.
+  schermo acceso, appena cambia qualcosa (anche un passo o la voce pronta), e le voci aperte restano aperte; Letto toglie subito la
+  voce; dopo 4 s in vista conta come vista.
 - **Risposta**: nel pannello sopra la schermata, con i tempi in cima, Ripeti/Pausa/Velocizza e Chiudi.
 - **Suono** (Impostazioni): **Volume** legge da solo risposte e punti nuovi; **Luce** (di partenza) accende una luce tenue
   verde acqua finche' non li hai visti, e si ascolta con Ripeti; **Silenzioso** niente, solo Ripeti.
