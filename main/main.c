@@ -560,16 +560,27 @@ static void disegna_impostazioni(lv_obj_t *schermo)
 // ---- schermata dell'assistente (come l'orologio) ----------------------------------------------------------------
 // Da abbinato e sbloccato: il messaggio unico dell'assistente principale in quattro sezioni (PROTOCOLLO.md del PC,
 // "punto"). Titolo in maiuscolo col colore della sezione, conteggio, le voci in righe toccabili (un tocco apre il
-// contesto), "+N" per le altre; in FATTO "Letto" in testa e su ogni voce che ha un id. Contenitore e tasti si creano una
+// contesto), "+N" per le altre; in FATTO "Letto" in testa e su ogni voce che ha un id; le domande con le loro scelte pronte (un
+// tocco manda "D1: Si'" alla conversazione che ha chiesto). Dal 02/12/2026 come l'app del telefono e l'orologio (PROTOCOLLO.md del
+// PC, "Dal 02/12/2026"): sigla di ogni voce (F1, L1, C1), scelte pronte con la consigliata, quinta sezione AZIONI TUE (codice A1,
+// "nasce da F3", tasto Fatto) e in un esito il rimando "azione A1". Solo sul telefono restano i passi di un lavoro, i file dello
+// Scambio, "Allega file", "Altro..." e gli altri "+N". Contenitore e tasti si creano una
 // volta (disegna); le sezioni si rifanno solo quando il punto cambia, con lv_obj_clean. Oggetti e testi nella PSRAM.
-#define PUNTO_SEZIONI 4
+#define PUNTO_SEZIONI 5
+#define SEZ_FATTO     0
+#define SEZ_DOMANDE   3
+#define SEZ_AZIONI    4      // solo se ha voci: il PC non la manda vuota
 #define PUNTO_VOCI    4      // il PC ne manda al massimo 4 per sezione; le altre sono "+N"
 #define PUNTO_B       160
 #define PUNTO_P       640
+#define PUNTO_Q_N     4      // scelte pronte di una domanda (VOCE_OROLOGIO_PUNTO_MAX_SCELTE del PC)
+#define PUNTO_Q       32     // una scelta: il PC la taglia a 28 caratteri (VOCE_OROLOGIO_PUNTO_MAX_CARATTERI_SCELTA)
 #define PUNTO_CAP     6144   // la risposta piu' grande che il dialogo riceve (il punto); nella PSRAM
 #define PUNTO_OGNI_MS  30000   // ASSOLUTO, lo stesso dell'orologio: l'attesa piu' lunga per vedere da solo un lavoro finito
 #define PUNTO_VISTO_MS 4000    // lo stesso tempo del telefono e dell'orologio
-typedef struct { char id[33]; char c[8]; char b[PUNTO_B]; char p[PUNTO_P]; } voce_punto_t;
+// g: sigla (F1, L1, C1); c: codice (D1, A1); d: "nasce da" (azioni); a: codici delle azioni che nascono da un esito ("A1 A2");
+// q/nq: le scelte pronte di una domanda, r: indice della consigliata o -1.
+typedef struct { char id[33]; char c[8]; char g[8]; char d[8]; char a[24]; char b[PUNTO_B]; char p[PUNTO_P]; char q[PUNTO_Q_N][PUNTO_Q]; int8_t nq, r; } voce_punto_t;
 typedef struct {
     char id[33];
     double quando;
@@ -577,14 +588,17 @@ typedef struct {
     int n[PUNTO_SEZIONI], nv[PUNTO_SEZIONI];   // voci in tutto, voci arrivate
     voce_punto_t v[PUNTO_SEZIONI][PUNTO_VOCI];
 } punto_t;
-static const char *const PUNTO_CHIAVI[PUNTO_SEZIONI] = { "fatto", "lavoro", "coda", "domande" };
-static const char *const PUNTO_TITOLI[PUNTO_SEZIONI] = { "FATTO", "A LAVORO", "IN CODA", "DOMANDE" };
+static const char *const PUNTO_CHIAVI[PUNTO_SEZIONI] = { "fatto", "lavoro", "coda", "domande", "azioni" };
+static const char *const PUNTO_TITOLI[PUNTO_SEZIONI] = { "FATTO", "A LAVORO", "IN CODA", "DOMANDE", "AZIONI TUE" };
 // I colori delle sezioni nell'app e sull'orologio.
-static const uint32_t PUNTO_COLORI[PUNTO_SEZIONI] = { 0x8FBF9A, 0x8FB4D9, 0xB9A6D6, 0xCDB07A };
+static const uint32_t PUNTO_COLORI[PUNTO_SEZIONI] = { 0x8FBF9A, 0x8FB4D9, 0xB9A6D6, 0xCDB07A, 0xE59A7A };   // l'ultimo: AZIONI TUE (.vs-tue)
 static punto_t *punto = NULL, *punto_nuovo = NULL;   // a schermo (col blocco di LVGL) e appena letto (dal dialogo)
 static bool punto_mai = true;
 static lv_obj_t *sezioni = NULL;
 static lv_obj_t *p_voce[PUNTO_SEZIONI * PUNTO_VOCI];  // l'etichetta del contesto di ogni voce, NULL se non ce n'e'
+static lv_obj_t *p_sc[PUNTO_SEZIONI * PUNTO_VOCI][PUNTO_Q_N];   // i tasti delle scelte di una domanda
+static lv_obj_t *p_fatto[PUNTO_SEZIONI * PUNTO_VOCI];           // il tasto Fatto di un'azione
+static char scelta_inviata[33];                       // la domanda a cui si e' appena risposto: finche' c'e' nel messaggio i suoi tasti restano spenti (col blocco di LVGL)
 static uint32_t punto_chiesto_ms = 0;                 // solo veglia
 static uint32_t punto_mostrato_ms = 0;                // solo veglia
 static volatile bool punto_visto_mandato = false;
@@ -621,6 +635,40 @@ static void tocco_letto_voce(lv_event_t *e)
     spedisci(json);
 }
 
+// Un tocco su una scelta pronta (02/12/2026): al PC va solo quale (id della domanda e indice), il testo "D1: Si'" lo mette lui dalla
+// sua vista. I tasti di quella domanda si spengono subito (un secondo tocco su un'altra scelta darebbe due risposte) e restano spenti
+// finche' la domanda e' nel messaggio. `dato` = k * PUNTO_Q_N + j, con k = sezione * PUNTO_VOCI + voce. Blocco di LVGL gia' preso.
+static void tocco_scelta(lv_event_t *e)
+{
+    const int d = (int)(intptr_t)lv_event_get_user_data(e);
+    const int k = d / PUNTO_Q_N, j = d % PUNTO_Q_N;
+    if (!punto || d < 0 || k >= PUNTO_SEZIONI * PUNTO_VOCI) return;
+    const voce_punto_t *v = &punto->v[k / PUNTO_VOCI][k % PUNTO_VOCI];
+    if (!v->id[0] || j >= v->nq) return;
+    char json[112];
+    snprintf(json, sizeof json, "{\"t\":\"punto_scelta\",\"id\":\"%.32s\",\"i\":%d}", v->id, j);
+    if (!spedisci(json)) return;   // coda piena: la scelta resta li', si riprova
+    snprintf(scelta_inviata, sizeof scelta_inviata, "%s", v->id);
+    for (int x = 0; x < PUNTO_Q_N; x++) abilita(p_sc[k][x], false);
+    if (p_sc[k][j] && lv_obj_get_child(p_sc[k][j], 0)) lv_label_set_text(lv_obj_get_child(p_sc[k][j], 0), "Invio...");
+}
+
+// "Fatto" su un'azione di AZIONI TUE (02/12/2026): come il tasto del telefono, l'azione esce dal messaggio. Blocco di LVGL gia' preso.
+static void tocco_fatta(lv_event_t *e)
+{
+    const int k = (int)(intptr_t)lv_event_get_user_data(e);
+    if (!punto || k < 0 || k >= PUNTO_SEZIONI * PUNTO_VOCI) return;
+    const voce_punto_t *v = &punto->v[k / PUNTO_VOCI][k % PUNTO_VOCI];
+    if (!v->id[0] || !v->c[0]) return;
+    char json[112];
+    snprintf(json, sizeof json, "{\"t\":\"punto_fatta\",\"id\":\"%.32s\",\"c\":\"%.7s\"}", v->id, v->c);
+    if (!spedisci(json)) return;
+    abilita(p_fatto[k], false);
+    if (p_fatto[k] && lv_obj_get_child(p_fatto[k], 0)) lv_label_set_text(lv_obj_get_child(p_fatto[k], 0), "...");
+}
+
+static void scelta_riaccendi(void);   // piu' sotto: dopo un rifiuto del PC la domanda torna rispondibile
+
 // Il punto a schermo ha la voce: Ripeti la legge (in ogni modalita'). Copia l'id per `parla`. Col blocco di LVGL preso.
 static bool punto_ha_voce(void)
 {
@@ -639,8 +687,9 @@ static lv_obj_t *scritta_punto(lv_obj_t *genitore, const lv_font_t *f, uint32_t 
     return l;
 }
 
-// Una voce: riga toccabile alta almeno 44 px, parole chiave (col codice per le domande), contesto nascosto sotto; in FATTO
-// con un id, il suo "Letto" a destra. Col blocco di LVGL preso.
+// Una voce: riga toccabile alta almeno 44 px, sigla o codice e parole chiave, contesto nascosto sotto; in FATTO con un id il suo
+// "Letto" a destra, in AZIONI TUE il suo "Fatto"; le righe tenui dicono "nasce da F3" (azione) e "azione A1" (esito); sotto una
+// domanda le sue scelte pronte (la consigliata col fondo verde e un asterisco). Col blocco di LVGL preso.
 static void riga_punto(int s, int i)
 {
     const voce_punto_t *v = &punto->v[s][i];
@@ -669,27 +718,54 @@ static void riga_punto(int s, int i)
     lv_obj_clear_flag(col, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_clear_flag(col, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_t *b = scritta_punto(col, &lv_font_montserrat_18, COLORE_TESTO);
-    if (v->c[0]) lv_label_set_text_fmt(b, "%s  %s", v->c, v->b);
+    const char *sigla = v->c[0] ? v->c : v->g;
+    if (sigla[0]) lv_label_set_text_fmt(b, "%s  %s", sigla, v->b);
     else lv_label_set_text(b, v->b[0] ? v->b : "-");
+    if (v->d[0]) lv_label_set_text_fmt(scritta_punto(col, &lv_font_montserrat_16, COLORE_TENUE), "nasce da %s", v->d);
+    if (v->a[0]) lv_label_set_text_fmt(scritta_punto(col, &lv_font_montserrat_16, COLORE_TENUE), "azione %s", v->a);
     if (v->p[0]) {
         lv_obj_t *c = scritta_punto(col, &lv_font_montserrat_16, COLORE_TENUE);
         lv_label_set_text(c, v->p);
         lv_obj_add_flag(c, LV_OBJ_FLAG_HIDDEN);
         p_voce[k] = c;
     }
-    if (s == 0 && v->id[0]) tasto(r, "Letto", tocco_letto_voce, k, 80, 44, &lv_font_montserrat_16, NULL);
+    if (s == SEZ_FATTO && v->id[0]) tasto(r, "Letto", tocco_letto_voce, k, 80, 44, &lv_font_montserrat_16, NULL);
+    if (s == SEZ_AZIONI && v->id[0] && v->c[0]) p_fatto[k] = tasto(r, "Fatto", tocco_fatta, k, 80, 44, &lv_font_montserrat_16, NULL);
+    // Le scelte pronte, sotto la domanda: una fila che va a capo.
+    if (s == SEZ_DOMANDE && v->id[0] && v->nq > 0) {
+        const bool inviata = scelta_inviata[0] && strcmp(scelta_inviata, v->id) == 0;
+        lv_obj_t *f = fila(sezioni, LV_FLEX_FLOW_ROW_WRAP);
+        lv_obj_set_flex_align(f, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_row(f, 8, 0);
+        lv_obj_set_style_pad_column(f, 8, 0);
+        for (int j = 0; j < v->nq && j < PUNTO_Q_N; j++) {
+            lv_obj_t *scritta = NULL;
+            p_sc[k][j] = tasto(f, v->q[j], tocco_scelta, k * PUNTO_Q_N + j, LV_SIZE_CONTENT, 48, &lv_font_montserrat_18, &scritta);
+            lv_obj_set_style_pad_left(p_sc[k][j], 18, 0);
+            lv_obj_set_style_pad_right(p_sc[k][j], 18, 0);
+            if (j == v->r) {
+                lv_obj_set_style_bg_color(p_sc[k][j], lv_color_hex(0x2E6B4F), 0);
+                if (scritta) lv_label_set_text_fmt(scritta, "%s *", v->q[j]);
+            }
+            if (inviata) abilita(p_sc[k][j], false);
+        }
+    }
 }
 
-// Rifa le sezioni da `punto`. Col blocco di LVGL preso.
+// Rifa le sezioni da `punto`. Col blocco di LVGL preso. AZIONI TUE si disegna solo se ha voci (come sul telefono), le altre
+// quattro sempre, col trattino se sono vuote.
 static void disegna_punto_bloccato(void)
 {
     lv_obj_clean(sezioni);
     memset(p_voce, 0, sizeof p_voce);
+    memset(p_sc, 0, sizeof p_sc);
+    memset(p_fatto, 0, sizeof p_fatto);
     abilita(tasti_voce[QUALE_PUNTO].ripeti, punto->audio && punto->id[0]);
     for (int s = 0; s < PUNTO_SEZIONI; s++) {
+        if (s == SEZ_AZIONI && punto->n[s] == 0 && punto->nv[s] == 0) continue;
         lv_obj_t *t = scritta_punto(sezioni, &lv_font_montserrat_18, PUNTO_COLORI[s]);
         lv_label_set_text_fmt(t, "%s  %d", PUNTO_TITOLI[s], punto->n[s]);
-        if (s == 0 && punto->nv[0] > 0 && punto->id[0]) tasto(sezioni, "Letto", tocco_letto_tutto, 0, 96, 44, &lv_font_montserrat_16, NULL);
+        if (s == SEZ_FATTO && punto->nv[0] > 0 && punto->id[0]) tasto(sezioni, "Letto", tocco_letto_tutto, 0, 96, 44, &lv_font_montserrat_16, NULL);
         if (punto->nv[s] == 0 && punto->n[s] == 0) {
             lv_label_set_text(scritta_punto(sezioni, &lv_font_montserrat_18, COLORE_TENUE), "-");
             continue;
@@ -698,6 +774,15 @@ static void disegna_punto_bloccato(void)
         if (punto->n[s] > punto->nv[s]) lv_label_set_text_fmt(scritta_punto(sezioni, &lv_font_montserrat_16, COLORE_TENUE), "+%d", punto->n[s] - punto->nv[s]);
     }
     lv_obj_scroll_to_y(assistente, 0, LV_ANIM_OFF);
+}
+
+// Dopo un rifiuto del PC (dal dialogo): la domanda torna rispondibile. Prende il blocco di LVGL.
+static void scelta_riaccendi(void)
+{
+    lvgl_port_lock(0);
+    scelta_inviata[0] = 0;
+    if (punto && !punto_mai) disegna_punto_bloccato();
+    lvgl_port_unlock();
 }
 
 // Risposta a "punto", nel dialogo. Il JSON si legge senza il blocco di LVGL; il blocco solo per scambiare le copie e
@@ -727,14 +812,38 @@ static void punto_ricevi(const cJSON *r)
             voce_punto_t *v = &q->v[s][i++];
             copia(v->id, sizeof v->id, cJSON_GetObjectItemCaseSensitive(x, "id"));
             copia(v->c, sizeof v->c, cJSON_GetObjectItemCaseSensitive(x, "c"));
+            copia(v->g, sizeof v->g, cJSON_GetObjectItemCaseSensitive(x, "g"));
+            copia(v->d, sizeof v->d, cJSON_GetObjectItemCaseSensitive(x, "d"));
             copia(v->b, sizeof v->b, cJSON_GetObjectItemCaseSensitive(x, "b"));
             copia(v->p, sizeof v->p, cJSON_GetObjectItemCaseSensitive(x, "p"));
+            // Codici delle azioni che nascono da un esito: ["A1","A2"] diventa "A1 A2".
+            const cJSON *it = NULL;
+            cJSON_ArrayForEach(it, cJSON_GetObjectItemCaseSensitive(x, "a")) {
+                if (!cJSON_IsString(it)) continue;
+                const size_t l = strlen(v->a);
+                snprintf(v->a + l, sizeof v->a - l, "%s%s", l ? " " : "", it->valuestring);
+            }
+            // Scelte pronte di una domanda e indice della consigliata (-1 se il PC non ne indica una: la memoria azzerata direbbe 0).
+            v->nq = 0;
+            v->r = -1;
+            cJSON_ArrayForEach(it, cJSON_GetObjectItemCaseSensitive(x, "q")) {
+                if (v->nq >= PUNTO_Q_N) break;
+                if (cJSON_IsString(it)) { copia(v->q[v->nq], PUNTO_Q, it); v->nq++; }
+            }
+            const cJSON *cons = cJSON_GetObjectItemCaseSensitive(x, "r");
+            if (cJSON_IsNumber(cons) && cons->valueint >= 0 && cons->valueint < v->nq) v->r = (int8_t)cons->valueint;
         }
         const cJSON *n = cJSON_GetObjectItemCaseSensitive(sez, "n");
         q->nv[s] = i;
         q->n[s] = cJSON_IsNumber(n) && n->valueint >= i ? n->valueint : i;
     }
     lvgl_port_lock(0);
+    // La domanda a cui si e' risposto non c'e' piu' nel messaggio: i suoi tasti spenti non servono piu'.
+    if (scelta_inviata[0]) {
+        bool ancora = false;
+        for (int i = 0; i < q->nv[SEZ_DOMANDE]; i++) if (strcmp(q->v[SEZ_DOMANDE][i].id, scelta_inviata) == 0) ancora = true;
+        if (!ancora) scelta_inviata[0] = 0;
+    }
     const bool uguale = !punto_mai && strcmp(punto->id, q->id) == 0 && punto->quando == q->quando && punto->letto == q->letto;
     if (!uguale) {
         punto_nuovo = punto;
@@ -1356,13 +1465,24 @@ static void gestisci_risposta(const char *inviato, const char *testo)
     }
     // Schermata dell'assistente: "punto" e "punto_visto" vanno in silenzio (si chiedono da soli); "punto_letto" e' un tocco:
     // se non arriva lo si dice. Bloccato: lo schermo torna a quello di blocco.
-    const bool di_punto = strstr(inviato, "\"punto\"") || strstr(inviato, "\"punto_letto\"") || strstr(inviato, "\"punto_visto\"");
+    const bool di_punto = strstr(inviato, "\"punto\"") || strstr(inviato, "\"punto_letto\"") || strstr(inviato, "\"punto_visto\"")
+                          || strstr(inviato, "\"punto_scelta\"") || strstr(inviato, "\"punto_fatta\"");
     if (di_punto) {
         if (!ok && strcmp(motivo, "bloccato") == 0) bloccato_ora();
         else if (strstr(inviato, "\"punto\"")) { if (ok) punto_ricevi(r); }
         else if (strstr(inviato, "\"punto_letto\"")) {
             if (ok) spedisci_come("{\"t\":\"punto\"}", true);
             else { snprintf(riga, sizeof riga, "Letto: il PC dice %.60s", motivo); errore("punto", riga); }
+        }
+        // Una scelta pronta o un Fatto (02/12/2026): se il PC li ha presi si richiede il messaggio (la domanda o l'azione escono); se
+        // la voce non c'e' piu' ("sparito": risolta altrove) si richiede e basta; altrimenti i tasti tornano accesi e lo dice.
+        else if (strstr(inviato, "\"punto_scelta\"") || strstr(inviato, "\"punto_fatta\"")) {
+            if (ok || strcmp(motivo, "sparito") == 0) spedisci_come("{\"t\":\"punto\"}", true);
+            else {
+                if (strstr(inviato, "\"punto_scelta\"")) scelta_riaccendi();
+                snprintf(riga, sizeof riga, "Risposta: il PC dice %.60s", motivo);
+                errore("punto", riga);
+            }
         }
     } else if (strstr(inviato, "\"sblocca\"")) {
         // Il gesto: come la frase vale fino a `scade` (letta qui sopra) e la schermata dell'assistente si mostra subito. Un
