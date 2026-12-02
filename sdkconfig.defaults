@@ -66,7 +66,11 @@ CONFIG_BSP_LCD_PANEL_SPI_TRANS_Q_DEPTH=1
 CONFIG_BSP_LCD_SPI_DMA_SIZE_DIV=16
 CONFIG_LVGL_PORT_TASK_PRIORITY=11
 CONFIG_LVGL_PORT_TASK_AFFINITY_CPU1=y
-CONFIG_LVGL_PORT_TASK_STACK_ALLOC_EXTERNAL=y
+# Pila del compito di LVGL nella memoria interna (02/12/2026): nella PSRAM ogni lettura o scrittura della flash fatta
+# dallo schermo (NVS di velocita', modalita', consumo, motore; stato dell'aggiornamento) finiva in
+# "assert failed: spi_flash_disable_interrupts_caches_and_other_cpu (esp_task_stack_is_sane_cache_disabled)" e il
+# Watcher ripartiva, per esempio aprendo le Impostazioni. 10 KB interni su circa 180 liberi.
+CONFIG_LVGL_PORT_TASK_STACK_ALLOC_EXTERNAL=n
 CONFIG_LVGL_PORT_TASK_MAX_SLEEP_MS=5
 CONFIG_LVGL_INPUT_DEVICE_SENSITIVITY=20
 # Il chip Himax non si usa (main.c lo lascia spento): i compiti del suo client, se mai partissero, stanno nella PSRAM.
