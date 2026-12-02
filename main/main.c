@@ -2165,18 +2165,17 @@ static bool registra_e_manda(char *risposta)
     // A chi va questo messaggio (02/12/2026 sera, come l'orologio; PROTOCOLLO.md del PC "Risposte e motore dal dispositivo"): la
     // voce scelta con Rispondi (f, g; la scelta si consuma qui), altrimenti Locale se scelto e offerto dal PC (mod). Da bloccato
     // niente: il messaggio e' quello che sblocca, e la scelta si annulla. Va solo nell'ultimo pezzo (voce.c).
-    char extra[VOCE_EXTRA_CAP] = "";
+    giro.extra[0] = 0;
     lvgl_port_lock(0);
     abilita(tasti_voce[QUALE_RISPOSTA].ripeti, false);
     if (sbloccato && risp_id[0]) {
-        if (risp_sigla[0]) snprintf(extra, sizeof extra, ",\"f\":\"%.32s\",\"g\":\"%.7s\"", risp_id, risp_sigla);
-        else snprintf(extra, sizeof extra, ",\"f\":\"%.32s\"", risp_id);
+        if (risp_sigla[0]) snprintf(giro.extra, sizeof giro.extra, ",\"f\":\"%.32s\",\"g\":\"%.7s\"", risp_id, risp_sigla);
+        else snprintf(giro.extra, sizeof giro.extra, ",\"f\":\"%.32s\"", risp_id);
     } else if (sbloccato && motore_scelto == MOTORE_LOCALE && punto && punto->loc) {
-        snprintf(extra, sizeof extra, ",\"mod\":\"locale\"");
+        snprintf(giro.extra, sizeof giro.extra, ",\"mod\":\"locale\"");
     }
     if (risp_id[0]) { risp_id[0] = 0; risp_sigla[0] = 0; aggiorna_rispondi_bloccato(); }
     lvgl_port_unlock();
-    memcpy(giro.extra, extra, sizeof giro.extra);
     char riga[80];
     snprintf(riga, sizeof riga, "Invio %ld s di audio...%s", n / VOCE_HZ, (size_t)n >= max ? " (durata massima)" : "");
     fascia(riga);
@@ -2202,7 +2201,7 @@ static bool registra_e_manda(char *risposta)
     if (intero) {
         if (gia_partiti > 0) ESP_LOGW(TAG, "voce: ripiego, tutto da capo dopo %u campioni partiti mentre registrava", (unsigned)gia_partiti);
         memset(risposta, 0, RISPOSTA_VOCE_CAP);
-        e = voce_spedisci(pcm, (size_t)n, extra, risposta, RISPOSTA_VOCE_CAP);
+        e = voce_spedisci(pcm, (size_t)n, giro.extra, risposta, RISPOSTA_VOCE_CAP);
         // Senza wifi l'audio non si perde: riparte appena la wifi torna, per ATTESA_INVIO_MAX_MS al massimo.
         for (const uint32_t t_attesa = adesso_ms(); e == PONTE_SENZA_RETE && adesso_ms() - t_attesa < ATTESA_INVIO_MAX_MS;) {
             char attesa[96];
@@ -2210,7 +2209,7 @@ static bool registra_e_manda(char *risposta)
             fascia(attesa);
             vTaskDelay(pdMS_TO_TICKS(2000));
             memset(risposta, 0, RISPOSTA_VOCE_CAP);
-            e = voce_spedisci(pcm, (size_t)n, extra, risposta, RISPOSTA_VOCE_CAP);
+            e = voce_spedisci(pcm, (size_t)n, giro.extra, risposta, RISPOSTA_VOCE_CAP);
         }
     }
     ms_invio = adesso_ms() - t_invio;
