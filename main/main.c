@@ -35,6 +35,7 @@
 #include "esp_log.h"
 #include "esp_app_desc.h"
 #include "esp_system.h"
+#include "esp_pm.h"
 #include "esp_heap_caps.h"
 #include "cJSON.h"
 #include "mbedtls/base64.h"
@@ -2597,6 +2598,28 @@ static void cura_batteria(void)
     errore("batteria", "Spegnimento non riuscito: mettilo in carica");
 }
 
+// Processore lento a riposo (02/12/2026, come l'orologio). Con la gestione dell'energia di ESP-IDF (CONFIG_PM_ENABLE) il
+// processore va a 240 MHz solo finche' `blocco_veloce` e' preso, altrimenti a 80 MHz. 80 MHz e non meno: il bus delle
+// periferiche resta a 80 MHz, quindi schermo, I2C, audio, luce dello schermo e wifi lavorano come prima. Niente sonno leggero
+// (light_sleep_enable false): con LVGL, audio e cavo seriale non e' provato. Lo prende e lo lascia solo `veglia`.
+static esp_pm_lock_handle_t blocco_veloce = NULL;
+static bool veloce_preso = false;
+
+static void processore_veloce(bool si)
+{
+    if (!blocco_veloce || si == veloce_preso) return;
+    if ((si ? esp_pm_lock_acquire(blocco_veloce) : esp_pm_lock_release(blocco_veloce)) == ESP_OK) veloce_preso = si;
+}
+
+static void processore_avvia(void)
+{
+    if (esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "veloce", &blocco_veloce) != ESP_OK) { blocco_veloce = NULL; return; }
+    processore_veloce(true);   // preso prima di configurare: con lo schermo acceso non c'e' mai un istante a 80 MHz
+    const esp_pm_config_t pm = { .max_freq_mhz = 240, .min_freq_mhz = 80, .light_sleep_enable = false };
+    const esp_err_t e = esp_pm_configure(&pm);
+    if (e != ESP_OK) ESP_LOGW(TAG, "processore lento non attivo: %s", esp_err_to_name(e));
+}
+
 static void veglia(void *arg)
 {
     (void)arg;
@@ -2627,7 +2650,22 @@ static void veglia(void *arg)
         if (t - stato_ms >= STATO_OGNI_MS && schermo_acceso) aggiorna_bloccato();   // a schermo spento la aggiorna il risveglio
         risposta_vista_controlla_bloccato(t);
         richiesta_vista_controlla_bloccato(t);
+        const bool acceso = schermo_acceso;
         lvgl_port_unlock();
+        // Wifi legata allo schermo (02/12/2026, come l'orologio): in Risparmio, a schermo spento e senza lavoro (risposta a voce
+        // attesa, audio, aggiornamento, messaggi in coda, schermata Wifi, programma nuovo non ancora confermato dal PC), si
+        // spegne 3 s dopo l'ultimo scambio (rete_dormi). La riaccendono lo schermo che si accende (rotella, tocco) e la rotella
+        // premuta per registrare, entro questo giro; ogni messaggio da spedire la riaccende da se' (ponte_manda). In ascolto
+        // la tiene accesa. Il processore va veloce con lo schermo acceso e mentre la voce o un aggiornamento lavorano.
+        rete_cura();
+        const bool voce_in_giro = tasto_giu || posto.pieno || a >= 0 || voce_occupata || audio_in_uso;
+        if (consumo == CONSUMO_RISPARMIO && !acceso && !voce_in_giro && !scarico_in_corso
+            && uxQueueMessagesWaiting(richieste) == 0 && !wifi_schermo_aperto() && !aggiorna_in_prova()) {
+            rete_dormi();
+        } else if (acceso || voce_in_giro || consumo == CONSUMO_IN_ASCOLTO) {
+            rete_sveglia();
+        }
+        processore_veloce(acceso || voce_in_giro || scarico_in_corso);
         if (!batteria_ms || t - batteria_ms >= BATTERIA_OGNI_MS) { batteria_ms = t ? t : 1; batteria_leggi(&batt); cura_batteria(); }
         if (t - stato_ms < STATO_OGNI_MS) continue;
         stato_ms = t;
@@ -2658,6 +2696,7 @@ void app_main(void)
 {
     ESP_LOGI(TAG, "avvio, versione %s", esp_app_get_description()->version);
     memoria_avvia();
+    processore_avvia();
     modalita = memoria_modalita();   // prima di disegnare: i tasti mostrano quelle salvate
     // Dopo ogni aggiornamento del firmware il consumo riparte da Risparmio (02/12/2026 sera, scelta dell'utente), anche se era In ascolto.
     if (memoria_versione_nuova(esp_app_get_description()->version)) memoria_imposta_consumo(CONSUMO_RISPARMIO);

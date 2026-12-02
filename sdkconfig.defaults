@@ -20,6 +20,11 @@ CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 
 # ---- processore e PSRAM (come il firmware di fabbrica) ----
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+# Batteria (02/12/2026, come l'orologio): gestione dell'energia di ESP-IDF, per il processore a 80 MHz a riposo (main.c,
+# processore_avvia: 240 MHz con lo schermo acceso e mentre voce e aggiornamento lavorano). In v5.2.1 PM_ENABLE chiede solo
+# FreeRTOS non SMP (esp_pm/Kconfig del tag): nessun componente Seeed la usa ne' va cambiato. Niente sonno leggero e niente
+# avvio automatico (PM_DFS_INIT_AUTO resta spento): la frequenza la decide main.c col suo blocco.
+CONFIG_PM_ENABLE=y
 CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_80M=y

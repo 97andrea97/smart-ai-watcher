@@ -34,7 +34,10 @@ tutto cio' che si legge o si tocca sta nel rettangolo centrale da 300 px, dentro
   l'orologio arriva a 100), salvato e tenuto anche dopo un aggiornamento; vale per tutto cio' che suona. Al tocco un bip di
   prova al volume nuovo, se nulla sta suonando o registrando e non in Silenzioso.
 - **Consumo** (Impostazioni): **Risparmio** (di partenza) a schermo spento non chiama mai il PC da solo, nemmeno la
-  telemetria; **In ascolto** chiede le richieste di approvazione ogni 30 s.
+  telemetria, e spegne la wifi 3 s dopo l'ultimo scambio, salvo una risposta a voce attesa, un aggiornamento o la
+  schermata Wifi aperta; la riaccendono lo schermo che si accende e la rotella premuta per registrare, e prova subito
+  l'ultima rete buona. **In ascolto** tiene la wifi accesa e chiede le richieste di approvazione ogni 30 s. In tutte e due il
+  processore va a 80 MHz quando lo schermo e' spento e la voce o un aggiornamento non lavorano.
 - **Schermo**: si spegne dopo 30 s (luce a zero, pannello spento, nessun ridisegno); lo riaccendono solo un clic o un giro
   della rotella, o un tocco. Eccezioni come l'orologio: "Ti ascolto" mentre registra e una richiesta di approvazione nuova
   in In ascolto. Un clic a schermo acceso lo spegne (come PWR dell'orologio).
@@ -43,6 +46,7 @@ tutto cio' che si legge o si tocca sta nel rettangolo centrale da 300 px, dentro
 - **Batteria**: sotto il 20% una scritta e un lampo ambra (una volta per discesa); al 10% per 3 letture di fila, senza cavo,
   con la tensione non sopra 3,8 V, mai nel primo minuto ne' durante un aggiornamento, si spegne da solo.
 - **Wifi**: le reti salvate (un tocco le prova), "Cerca nuove", password con la tastiera 7x6 a quattro pagine (solo ASCII).
+  Una rete gia' salvata non chiede di nuovo la password (dall'elenco trovato e con Riprova); Password la cambia.
 - **Spegnere**: Impostazioni > Spegni, col cavo staccato (col cavo collegato l'alimentazione resta e lo schermo lo dice).
 - Ogni passo lascia una riga nella fascia, anche quando riesce; un errore dice la fase e il codice. Se la voce si ferma, la
   riga sotto la risposta dice perche' (rotella durante lo scarico, prima di suonare, mentre suona, codec occupato) e quante
