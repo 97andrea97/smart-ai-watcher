@@ -2556,6 +2556,8 @@ void app_main(void)
     ESP_LOGI(TAG, "avvio, versione %s", esp_app_get_description()->version);
     memoria_avvia();
     modalita = memoria_modalita();   // prima di disegnare: i tasti mostrano quelle salvate
+    // Dopo ogni aggiornamento del firmware il consumo riparte da Risparmio (02/12/2026 sera, scelta dell'utente), anche se era In ascolto.
+    if (memoria_versione_nuova(esp_app_get_description()->version)) memoria_imposta_consumo(CONSUMO_RISPARMIO);
     consumo = memoria_consumo();
     velocita = memoria_velocita();
     motore_scelto = memoria_motore();   // prima di disegnare: il tasto Claude | Locale mostra quello salvato

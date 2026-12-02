@@ -217,6 +217,21 @@ void memoria_imposta_consumo(int m)
     nvs_close(h);
 }
 
+// La versione del firmware dell'ultimo avvio (chiave "fw_versione"; esp_app_desc_t.version e' al massimo 31 caratteri).
+bool memoria_versione_nuova(const char *versione)
+{
+    char prima[33] = "";
+    leggi_testo("fw_versione", prima, sizeof prima);
+    if (strcmp(prima, versione) == 0) return false;
+    nvs_handle_t h;
+    if (apri(NVS_READWRITE, &h)) {
+        nvs_set_str(h, "fw_versione", versione);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+    return true;
+}
+
 // Velocita' della voce letta (come l'orologio): indice 0..VELOCITA_N-1 (1, 1,25, 1,5, 2), di partenza 0.
 int memoria_velocita(void)
 {
