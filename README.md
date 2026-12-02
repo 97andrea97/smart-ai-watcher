@@ -19,7 +19,11 @@ tutto cio' che si legge o si tocca sta nel rettangolo centrale da 300 px, dentro
   parli). Nessuna luce mentre si parla.
 - **Schermata dell'assistente** (da sbloccato): FATTO, A LAVORO, IN CODA, DOMANDE coi colori dell'app, conteggi, voci come
   righe (sigla o codice e parole chiave; un tocco apre il contesto), "+N", **Letto** (tutto o una voce). Dal 02/12/2026 come
-  l'app: le scelte pronte sotto una domanda (un tocco risponde), la sezione AZIONI TUE con "nasce da F3" e **Fatto**. Sopra, le richieste di
+  l'app: le scelte pronte sotto una domanda (un tocco risponde), la sezione AZIONI TUE con "nasce da F3" e **Fatto**. Dalla sera
+  del 02/12/2026: una sezione vuota non si vede (tutte vuote: "Niente di nuovo."); **Rispondi** su una domanda, un'azione o un
+  esito aperto lega il prossimo messaggio a voce (rotella tenuta) a quella voce, un secondo tocco annulla; "nasce da F3" e
+  "azione A1" portano alla voce; un'azione dice la scadenza; in cima l'ultimo messaggio ("Tu: ..."); il tasto **Risponde:
+  Claude / Locale** c'e' solo se il PC ha il modello locale, ed e' ricordato; sotto una risposta modello e velocita'. Sopra, le richieste di
   approvazione; sotto il messaggio **Ripeti, Pausa, Velocizza** (1, 1,25, 1,5, 2, salvata). Si aggiorna da sola ogni 30 s a
   schermo acceso; dopo 4 s in vista conta come vista.
 - **Risposta**: nel pannello sopra la schermata, con i tempi in cima, Ripeti/Pausa/Velocizza e Chiudi.
