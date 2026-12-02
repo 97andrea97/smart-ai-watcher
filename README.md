@@ -30,6 +30,9 @@ tutto cio' che si legge o si tocca sta nel rettangolo centrale da 300 px, dentro
 - **Risposta**: nel pannello sopra la schermata, con i tempi in cima, Ripeti/Pausa/Velocizza e Chiudi.
 - **Suono** (Impostazioni): **Volume** legge da solo risposte e punti nuovi; **Luce** (di partenza) accende una luce tenue
   verde acqua finche' non li hai visti, e si ascolta con Ripeti; **Silenzioso** niente, solo Ripeti.
+- **Volume** (Impostazioni): un tocco passa fra 40, 55, 70 (di partenza), 85 e 95% (il massimo del pacchetto della scheda;
+  l'orologio arriva a 100), salvato e tenuto anche dopo un aggiornamento; vale per tutto cio' che suona. Al tocco un bip di
+  prova al volume nuovo, se nulla sta suonando o registrando e non in Silenzioso.
 - **Consumo** (Impostazioni): **Risparmio** (di partenza) a schermo spento non chiama mai il PC da solo, nemmeno la
   telemetria; **In ascolto** chiede le richieste di approvazione ogni 30 s.
 - **Schermo**: si spegne dopo 30 s (luce a zero, pannello spento, nessun ridisegno); lo riaccendono solo un clic o un giro

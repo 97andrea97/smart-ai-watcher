@@ -250,6 +250,25 @@ void memoria_imposta_velocita(int v)
     nvs_close(h);
 }
 
+// Volume dell'altoparlante (02/12/2026, tasto Volume): indice 0..VOLUME_N-1, di partenza VOLUME_PARTENZA. Un valore fuori elenco
+// vale come non salvato.
+int memoria_volume(void)
+{
+    nvs_handle_t h;
+    uint8_t v = VOLUME_PARTENZA;
+    if (apri(NVS_READONLY, &h)) { nvs_get_u8(h, "volume", &v); nvs_close(h); }
+    return v < VOLUME_N ? (int)v : VOLUME_PARTENZA;
+}
+
+void memoria_imposta_volume(int v)
+{
+    nvs_handle_t h;
+    if (v < 0 || v >= VOLUME_N || !apri(NVS_READWRITE, &h)) return;
+    nvs_set_u8(h, "volume", (uint8_t)v);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
 // Chi risponde ai messaggi nuovi (02/12/2026 sera): MOTORE_CLAUDE o MOTORE_LOCALE, di partenza Claude.
 int memoria_motore(void)
 {

@@ -26,7 +26,12 @@
 // Il JSON di un pezzo della risposta letta: il PCM piu' grande in base64 piu' il resto e lo zero finale. Nella PSRAM.
 #define RISPOSTA_AUDIO_CAP (4 * ((VOCE_PC_PEZZO_BYTE + 2) / 3) + 512)
 // Volume dell'altoparlante (0-100, il pacchetto lo ferma a 95). Scelta nostra da provare: 70 come l'orologio.
+// Dal 02/12/2026 si sceglie nelle Impostazioni (tasto Volume, livelli VOLUME_LIVELLI in main.c, salvato in NVS): questo e' il
+// volume di partenza, lo stesso di prima.
 #define VOCE_VOLUME 70
+// Il volume in uso (0-95): lo scrivono l'avvio e il tasto Volume (compito di LVGL), lo legge voce_riproduci a ogni apertura
+// dell'altoparlante (voce, punto, tono di prova).
+extern volatile int voce_volume;
 // Sotto questa durata la pressione della rotella e' un clic, non un messaggio: l'audio si butta senza dire niente.
 #define VOCE_MIN_MS 500
 
@@ -72,6 +77,10 @@ void voce_giro_chiudi(voce_giro_t *g);
 // scrive (il passo in voce_errore()). Con voce_in_pausa vera suona silenzio senza avanzare (tasto Pausa, come l'orologio).
 extern volatile bool voce_in_pausa;
 bool voce_riproduci(const int16_t *pcm, size_t campioni, bool (*continua)(void));
+// Tono di prova del tasto Volume (02/12/2026, come l'orologio): un bip breve al volume in uso, con voce_riproduci (4,8 KB nella
+// PSRAM, liberati subito). Il codec lo deve aver gia' preso chi chiama (codec_libero in main.c). false se manca la memoria o
+// l'altoparlante non si apre.
+bool voce_tono(bool (*continua)(void));
 // Decodifica un pezzo ADPCM di `n` campioni in `pcm`. false se la lunghezza o l'intestazione non tornano.
 bool voce_adpcm_decodifica(const uint8_t *dati, size_t lung, size_t n, int16_t *pcm);
 // 24 -> 16 kHz: `n` campioni di `x` diventano circa 2n/3 in `y` (torna quanti). Senza salti fra pezzi lunghi un multiplo di 3.

@@ -11,6 +11,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #include "esp_log.h"
 #include "esp_err.h"
 #include "esp_random.h"
@@ -76,6 +77,7 @@ long voce_registra(int16_t *pcm, size_t max_campioni, bool (*continua)(void))
 
 // Pausa (29/11/2026, tasto Pausa, come l'orologio): mentre e' vera si suona silenzio senza avanzare, con l'altoparlante aperto.
 volatile bool voce_in_pausa = false;
+volatile int voce_volume = VOCE_VOLUME;
 
 bool voce_riproduci(const int16_t *pcm, size_t campioni, bool (*continua)(void))
 {
@@ -84,7 +86,7 @@ bool voce_riproduci(const int16_t *pcm, size_t campioni, bool (*continua)(void))
     if (e != ESP_OK) { segna("apertura altoparlante", e); bsp_codec_dev_stop(); return false; }
     bsp_codec_mute_set(true);
     bsp_codec_mute_set(false);
-    if (bsp_codec_volume_set(VOCE_VOLUME, NULL) != ESP_OK) ESP_LOGW(TAG, "volume non impostato");
+    if (bsp_codec_volume_set(voce_volume, NULL) != ESP_OK) ESP_LOGW(TAG, "volume non impostato");
     size_t n = 0;
     bool ok = true;
     while (n < campioni && continua()) {
@@ -107,6 +109,29 @@ bool voce_riproduci(const int16_t *pcm, size_t campioni, bool (*continua)(void))
     bsp_codec_mute_set(true);
     bsp_codec_dev_stop();
     ESP_LOGI(TAG, "suonati %u campioni su %u%s", (unsigned)n, (unsigned)campioni, ok ? "" : ", scrittura fallita");
+    return ok;
+}
+
+// Tono di prova (02/12/2026, tasto Volume, come l'orologio): 150 ms a 880 Hz, ampiezza fissa (circa un terzo del massimo: e' il
+// volume del codec a cambiare, non il campione), con 15 ms di salita e di discesa per non fare clic. Scelte nostre.
+#define TONO_HZ 880
+#define TONO_MS 150
+#define TONO_AMPIEZZA 10000.0f
+#define DUE_PI 6.2831853f
+
+bool voce_tono(bool (*continua)(void))
+{
+    const size_t n = (size_t)VOCE_HZ * TONO_MS / 1000;   // 2400 campioni
+    int16_t *pcm = (int16_t *)heap_caps_malloc(n * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!pcm) return false;
+    const size_t bordo = n / 10;
+    for (size_t i = 0; i < n; i++) {
+        const size_t dal_bordo = i < n - 1 - i ? i : n - 1 - i;
+        const float a = dal_bordo < bordo ? TONO_AMPIEZZA * (float)dal_bordo / (float)bordo : TONO_AMPIEZZA;
+        pcm[i] = (int16_t)(a * sinf(DUE_PI * (float)TONO_HZ * (float)i / (float)VOCE_HZ));
+    }
+    const bool ok = voce_riproduci(pcm, n, continua);
+    free(pcm);
     return ok;
 }
 

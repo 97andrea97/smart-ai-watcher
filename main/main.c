@@ -7,7 +7,8 @@
 // (orologio/main/main.c a 606abbf), adattata allo schermo tondo da 412 px e a cio' che il Watcher ha e non ha:
 // - schermata dell'assistente a quattro sezioni coi colori dell'orologio, voci toccabili, "Letto", Ripeti, Pausa, Velocizza,
 //   e il pannello della risposta sopra;
-// - Impostazioni dal tasto con la rotella in alto a sinistra (Indietro, Suono, Consumo, Aggiorna, Stato, Blocca, Spegni);
+// - Impostazioni dal tasto con la rotella in alto a sinistra (Indietro, Suono, Volume, Consumo, Aggiorna, Stato, Blocca,
+//   Spegni);
 // - al posto della vibrazione (il Watcher non ha il motorino) una luce tenue che resta accesa finche' la risposta o il punto
 //   nuovo non sono stati visti; mai una luce mentre si parla;
 // - schermo spento davvero (luce a zero, pannello spento, LVGL senza ridisegni) e acceso solo da chi usa il Watcher.
@@ -104,9 +105,16 @@ static volatile bool sveglia_chiesta = false, buio_chiesto = false, spegni_chies
 static volatile int modalita = MODALITA_LUCE;
 static volatile int consumo = CONSUMO_RISPARMIO;
 static volatile int velocita = 0;
+// Volume dell'altoparlante (02/12/2026, Impostazioni, come l'orologio): un tocco passa al livello dopo in VOLUME_LIVELLI, salvato
+// in NVS come la velocita' e tenuto anche dopo un aggiornamento del firmware. Vale per ogni cosa che suona (voce_volume, voce.c).
+// L'orologio arriva a 100: qui il massimo e' 95, il tetto del pacchetto della scheda (bsp_codec_volume_set, contro la distorsione).
+// Al tocco un bip di prova al volume nuovo, suonato da `parla` (prova_volume_richiesta) solo col codec libero e non in Silenzioso.
+static const int VOLUME_LIVELLI[VOLUME_N] = { 40, 55, 70, 85, 95 };
+static volatile int livello_volume = VOLUME_PARTENZA;
+static volatile bool prova_volume_richiesta = false;
 static volatile bool in_impostazioni = false;
 static lv_obj_t *assistente = NULL, *impostazioni = NULL, *tasto_ingranaggio = NULL, *griglia = NULL;
-static lv_obj_t *tasto_modalita_testo = NULL, *tasto_consumo_testo = NULL;
+static lv_obj_t *tasto_modalita_testo = NULL, *tasto_consumo_testo = NULL, *tasto_volume_testo = NULL;
 // Pannello della risposta: l'ultima risposta (testo_voce) con in cima la riga dei suoi tempi, scorrevole, con Chiudi. Sta
 // sopra la schermata dell'assistente, come sull'orologio.
 static lv_obj_t *pannello_voce = NULL, *testo_voce = NULL, *etichetta_tempi = NULL;
@@ -455,7 +463,7 @@ static void lettura(bool inizio)
 }
 
 // ---- Impostazioni (come l'orologio) -----------------------------------------------------------------------------
-// Indietro, Suono, Consumo, Aggiorna, Stato, Blocca, Spegni in una lista che scorre, creata una volta e nascosta (nessun
+// Indietro, Suono, Volume (02/12/2026), Consumo, Aggiorna, Stato, Blocca, Spegni in una lista che scorre, creata una volta e nascosta (nessun
 // oggetto nuovo a runtime). Si apre dal tasto con la rotella in alto a sinistra e si chiude da sola quando il Watcher si
 // blocca. Spegni (eccezione rispetto all'orologio, che si spegne con PWR tenuto): sul Watcher la rotella tenuta registra.
 
@@ -485,6 +493,24 @@ static void tocco_consumo(lv_event_t *e)
     consumo = k;
     memoria_imposta_consumo(k);
     lv_label_set_text_fmt(tasto_consumo_testo, "Consumo: %s", nome_consumo(k));
+}
+
+// "Volume: 70%" (al massimo 12 caratteri).
+static void scrivi_volume(char *testo, size_t cap, int k) { snprintf(testo, cap, "Volume: %d%%", VOLUME_LIVELLI[k]); }
+
+// Il livello dopo (dal massimo si torna al minimo), salvato subito come la velocita' (la pila di LVGL e' nella memoria interna dal
+// 579cef4: scrivere in NVS da qui e' sicuro). Il segno e' il bip di prova, se si puo' (lo suona `parla`).
+static void tocco_volume(lv_event_t *e)
+{
+    (void)e;
+    const int k = (livello_volume + 1) % VOLUME_N;
+    livello_volume = k;
+    voce_volume = VOLUME_LIVELLI[k];
+    memoria_imposta_volume(k);
+    char testo[24];
+    scrivi_volume(testo, sizeof testo, k);
+    lv_label_set_text(tasto_volume_testo, testo);
+    if (modalita != MODALITA_SILENZIOSO) prova_volume_richiesta = true;
 }
 
 static void tocco_impostazioni(lv_event_t *e)
@@ -547,9 +573,11 @@ static void disegna_impostazioni(lv_obj_t *schermo)
     char testo[40];
     snprintf(testo, sizeof testo, "Suono: %s", nome_modalita(modalita));
     tasto_impostazione(testo, tocco_modalita, &tasto_modalita_testo);
+    scrivi_volume(testo, sizeof testo, livello_volume);
+    tasto_impostazione(testo, tocco_volume, &tasto_volume_testo);
     snprintf(testo, sizeof testo, "Consumo: %s", nome_consumo(consumo));
     tasto_impostazione(testo, tocco_consumo, &tasto_consumo_testo);
-    tasto_impostazione("Aggiorna", tocco_aggiorna, NULL);   // quarto, come l'orologio
+    tasto_impostazione("Aggiorna", tocco_aggiorna, NULL);   // dopo Volume, come l'orologio
     tasto_impostazione("Wifi", tocco_wifi, NULL);
     tasto_impostazione("Stato", tocco_stato, NULL);
     tasto_impostazione("Blocca", tocco_blocca, NULL);
@@ -2300,6 +2328,9 @@ static bool registra_e_manda(char *risposta)
     return true;
 }
 
+// Il bip di prova del tasto Volume si ferma se la rotella va giu' (che poi registra).
+static bool continua_tono(void) { return !tasto_giu; }
+
 static void parla(void *arg)
 {
     (void)arg;
@@ -2312,6 +2343,19 @@ static void parla(void *arg)
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(PASSO_TASTO_MS));
         voce_occupata = posto.pieno || segui || audio_in_uso;
+        // Bip di prova del tasto Volume (02/12/2026, come l'orologio): qui, nel compito che usa l'altoparlante, quindi mai mentre
+        // una lettura suona; mai con un messaggio registrato o da mandare (posto pieno), con la rotella giu' o col codec preso dal
+        // microfono (codec_libero, senza aspettare).
+        if (!posto.pieno && prova_volume_richiesta) {
+            prova_volume_richiesta = false;
+            if (!tasto_giu && xSemaphoreTake(codec_libero, 0) == pdTRUE) {
+                voce_occupata = audio_in_uso = true;
+                if (!voce_tono(continua_tono)) ESP_LOGW(TAG, "bip del volume non suonato: %s", voce_errore());
+                audio_in_uso = false;
+                xSemaphoreGive(codec_libero);
+            }
+            continue;
+        }
         // Ripeti della schermata dell'assistente, o da sola in Volume: la voce del punto, mai durante un messaggio.
         if (!posto.pieno && !segui && punto_ascolta_richiesta) {
             punto_ascolta_richiesta = false;
@@ -2619,6 +2663,8 @@ void app_main(void)
     if (memoria_versione_nuova(esp_app_get_description()->version)) memoria_imposta_consumo(CONSUMO_RISPARMIO);
     consumo = memoria_consumo();
     velocita = memoria_velocita();
+    livello_volume = memoria_volume();   // prima di disegnare e di suonare; un aggiornamento non lo cambia (02/12/2026)
+    voce_volume = VOLUME_LIVELLI[livello_volume];
     motore_scelto = memoria_motore();   // prima di disegnare: il tasto Claude | Locale mostra quello salvato
     telemetria_avvia();
     richieste = xQueueCreate(4, sizeof(richiesta_t));

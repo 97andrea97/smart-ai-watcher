@@ -62,6 +62,12 @@ bool memoria_versione_nuova(const char *versione);
 #define VELOCITA_N 4
 int memoria_velocita(void);            // 0 (velocita' 1) se non salvata
 void memoria_imposta_velocita(int v);
+// Volume dell'altoparlante (02/12/2026, Impostazioni > Volume): un indice nei livelli di main.c (VOLUME_LIVELLI), di partenza
+// VOLUME_PARTENZA (70, il volume di prima). Diverso dal consumo: un aggiornamento del firmware NON lo riporta alla partenza.
+#define VOLUME_N 5
+#define VOLUME_PARTENZA 2
+int memoria_volume(void);              // VOLUME_PARTENZA se non salvato
+void memoria_imposta_volume(int v);
 // Chi risponde ai messaggi nuovi (02/12/2026 sera, come l'orologio e la scelta Claude | Locale dell'app): Claude, oppure il
 // modello locale sul PC. Vale solo se il PC lo offre (campo `loc` del punto); di partenza Claude.
 #define MOTORE_CLAUDE 0
