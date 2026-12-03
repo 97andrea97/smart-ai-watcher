@@ -269,19 +269,19 @@ void memoria_imposta_volume(int v)
     nvs_close(h);
 }
 
-// Chi risponde ai messaggi nuovi (02/12/2026 sera): MOTORE_CLAUDE o MOTORE_LOCALE, di partenza Claude.
+// Chi risponde ai messaggi nuovi (02/12/2026 sera): uno dei MOTORE_* (dal 03/12/2026 anche Scaleway e Claude API), di partenza Claude.
 int memoria_motore(void)
 {
     nvs_handle_t h;
     uint8_t m = MOTORE_CLAUDE;
     if (apri(NVS_READONLY, &h)) { nvs_get_u8(h, "motore", &m); nvs_close(h); }
-    return m == MOTORE_LOCALE ? MOTORE_LOCALE : MOTORE_CLAUDE;
+    return m < MOTORE_N ? m : MOTORE_CLAUDE;
 }
 
 void memoria_imposta_motore(int m)
 {
     nvs_handle_t h;
-    if ((m != MOTORE_CLAUDE && m != MOTORE_LOCALE) || !apri(NVS_READWRITE, &h)) return;
+    if (m < 0 || m >= MOTORE_N || !apri(NVS_READWRITE, &h)) return;
     nvs_set_u8(h, "motore", (uint8_t)m);
     nvs_commit(h);
     nvs_close(h);
