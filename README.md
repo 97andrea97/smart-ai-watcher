@@ -14,7 +14,13 @@ Le scelte e l'interfaccia sono quelle del firmware dell'orologio (`orologio/main
 tutto cio' che si legge o si tocca sta nel rettangolo centrale da 300 px, dentro il cerchio.
 
 - **In alto**: batteria, wifi e PC (la batteria in rosso sotto il 20% senza cavo), l'ora; a sinistra la rotella delle
-  **Impostazioni** (solo da sbloccato), a destra il **Wifi** (sempre). Sotto, la fascia con cio' che il Watcher sta facendo.
+  **Impostazioni** e, subito a destra, l'**altoparlante** (solo da sbloccato), a destra il **Wifi** (sempre). Sotto, la fascia
+  con cio' che il Watcher sta facendo.
+- **Altoparlante** (44 x 44 px, scelta del 03/12/2026, uguale all'orologio): silenzia (icona barrata) o riattiva la voce dell'AI
+  su tutto il PC, quindi anche per telefono, PC e orologio insieme. Lo stato sta sul PC, che lo dice a ogni aggiornamento della
+  schermata (`sil`); il tocco manda `{"t":"silenzioso","v":0|1}`. L'icona cambia subito e poi si allinea alla risposta; se il PC
+  non risponde o non conosce il messaggio, torna com'era e la fascia lo dice. Silenziata, il Watcher non legge da solo le
+  risposte (la luce resta; Ripeti, premuto apposta, funziona). Il suono nelle Impostazioni e il volume restano com'erano.
 - **Tieni premuta la rotella** e parla (anche a schermo spento e da bloccato); rilascia e il messaggio parte (a pezzi mentre
   parli). Nessuna luce mentre si parla.
 - **Schermata dell'assistente** (da sbloccato): FATTO, A LAVORO, IN CODA, DOMANDE coi colori dell'app, conteggi, voci come
