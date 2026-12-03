@@ -54,8 +54,8 @@ static const char *TAG = "smart-ai";
 
 // ---- misure dello schermo e tempi (assolute: dipendono dallo schermo tondo da 412 px e dalla mano di chi lo usa) ----------
 #define LUMINOSITA        80        // percento, scelta nostra da provare (il firmware di fabbrica parte da 50)
-// Lo schermo si spegne dopo SCHERMO_SPENTO_DOPO_MS senza tocchi ne' rotella: 30 s come l'orologio (25/11/2026).
-#define SCHERMO_SPENTO_DOPO_MS 30000
+// Lo schermo si spegne dopo SCHERMO_SPENTO_DOPO_MS senza tocchi ne' rotella: 60 s come l'orologio (scelta del 03/12/2026, erano 30 s).
+#define SCHERMO_SPENTO_DOPO_MS 60000
 #define PASSO_TASTO_MS    10
 #define TASTO_STABILE     3         // tre letture uguali di fila, come il filtro dell'orologio
 #define PASSO_SCORRI_PX   40        // un passo della rotella sposta il testo di circa due righe
@@ -1475,7 +1475,7 @@ static void azzera_gesto(void)
 }
 
 // Callback di LVGL sulla griglia (blocco gia' preso): il dito accende i punti che attraversa; al rilascio, se i punti sono
-// abbastanza, il gesto parte per il PC e il disegno si cancella subito. Un gesto troppo corto dice solo "Errore, ripetere".
+// abbastanza, il gesto parte per il PC e il disegno si cancella subito. Un gesto troppo corto dice solo "Errore PIN".
 static void gesto_evento(lv_event_t *e)
 {
     lv_event_code_t c = lv_event_get_code(e);
@@ -1519,7 +1519,7 @@ static void gesto_evento(lv_event_t *e)
             if (!spedisci(json)) lv_label_set_text(l_fascia, "Errore, ripetere");
             memset(json, 0, sizeof json);
         } else if (n_gesto > 0) {
-            lv_label_set_text(l_fascia, "Errore, ripetere");
+            lv_label_set_text(l_fascia, "Errore PIN");
         }
         azzera_gesto();
     }
@@ -1708,9 +1708,9 @@ static void gestisci_risposta(const char *inviato, const char *testo)
         }
     } else if (strstr(inviato, "\"sblocca\"")) {
         // Il gesto: come la frase vale fino a `scade` (letta qui sopra) e la schermata dell'assistente si mostra subito. Un
-        // gesto sbagliato dice solo "Errore, ripetere" (come l'orologio); tre errori di fila, fra gesti e frasi, scollegano.
+        // gesto sbagliato dice solo "Errore PIN" (come l'orologio); tre errori di fila, fra gesti e frasi, scollegano.
         if (ok) { leggi_cod(r); leggi_scade(r); sblocco_riuscito(); fascia("Sbloccato"); }
-        else if (strcmp(motivo, "pin_errato") == 0) errore("sblocca", "Errore, ripetere");
+        else if (strcmp(motivo, "pin_errato") == 0) errore("sblocca", "Errore PIN");
         else if (strcmp(motivo, "scollegato") == 0) errore("sblocca", "Watcher scollegato: va riabbinato col cavo");
         else { snprintf(riga, sizeof riga, "Il PC dice: %.60s", motivo); errore("sblocca", riga); }
     } else if (strstr(inviato, "\"aggiorna\"")) {
@@ -2096,7 +2096,7 @@ static bool chiedi_stato_voce(char *risposta)
     }
     leggi_cod(r);
     // Frase di sblocco (PROTOCOLLO.md): "ok" = questo messaggio ha sbloccato fino a `scade`; "no" = frase sbagliata, nella
-    // fascia SOLO la nota del PC ("Errore, ripetere"); "scollegato" = il PC ha dimenticato il Watcher.
+    // fascia SOLO la nota del PC ("Errore PIN"); "scollegato" = il PC ha dimenticato il Watcher.
     cJSON *sb = cJSON_GetObjectItemCaseSensitive(r, "sblocco");
     const char *sblocco = cJSON_IsString(sb) ? sb->valuestring : "";
     if (strcmp(sblocco, "no") == 0 || strcmp(sblocco, "scollegato") == 0) {
@@ -2108,7 +2108,7 @@ static bool chiedi_stato_voce(char *risposta)
         lvgl_port_unlock();
         bloccato_ora();
         fascia(via ? "Watcher scollegato: va riabbinato col cavo"
-                   : cJSON_IsString(nota_pc) && nota_pc->valuestring[0] ? nota_pc->valuestring : "Errore, ripetere");
+                   : cJSON_IsString(nota_pc) && nota_pc->valuestring[0] ? nota_pc->valuestring : "Errore PIN");
         telemetria_errore("sblocco", via ? "scollegato" : "rifiutato");
         cJSON_Delete(r);
         return false;

@@ -38,11 +38,11 @@ tutto cio' che si legge o si tocca sta nel rettangolo centrale da 300 px, dentro
   schermata Wifi aperta; la riaccendono lo schermo che si accende e la rotella premuta per registrare, e prova subito
   l'ultima rete buona. **In ascolto** tiene la wifi accesa e chiede le richieste di approvazione ogni 30 s. In tutte e due il
   processore va a 80 MHz quando lo schermo e' spento e la voce o un aggiornamento non lavorano.
-- **Schermo**: si spegne dopo 30 s (luce a zero, pannello spento, nessun ridisegno); lo riaccendono solo un clic o un giro
+- **Schermo**: si spegne dopo 60 s (luce a zero, pannello spento, nessun ridisegno); lo riaccendono solo un clic o un giro
   della rotella, o un tocco. Eccezioni come l'orologio: "Ti ascolto" mentre registra e una richiesta di approvazione nuova
   in In ascolto. Un clic a schermo acceso lo spegne (come PWR dell'orologio).
 - **Sblocco**: col gesto sulla griglia 3x3 dello schermo di blocco, oppure col primo messaggio del giorno che comincia con
-  la frase; il PC sblocca fino a mezzanotte. Un rifiuto dice solo "Errore, ripetere".
+  la frase; il PC sblocca fino a mezzanotte. Un rifiuto dice solo "Errore PIN".
 - **Batteria**: sotto il 20% una scritta e un lampo ambra (una volta per discesa); al 10% per 3 letture di fila, senza cavo,
   con la tensione non sopra 3,8 V, mai nel primo minuto ne' durante un aggiornamento, si spegne da solo.
 - **Wifi**: le reti salvate (un tocco le prova), "Cerca nuove", password con la tastiera 7x6 a quattro pagine (solo ASCII).
