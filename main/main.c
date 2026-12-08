@@ -43,6 +43,7 @@
 #include "sensecap-watcher.h"
 #include "memoria.h"
 #include "rete.h"
+#include "telefono.h"
 #include "seriale.h"
 #include "aggiorna.h"
 #include "batteria.h"
@@ -179,6 +180,9 @@ static void visibile(lv_obj_t *o, bool si)
 
 static bool in_vista(lv_obj_t *o) { return o && !lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN); }
 
+// In linea col PC: dalla wifi o, dall'08/12/2026, dal telefono via Bluetooth (con la wifi spenta e' l'unica via).
+static bool in_linea_rete(void) { return rete_fase() == RETE_COLLEGATA || telefono_pronto(); }
+
 // Riga di stato (batteria, wifi, PC), ora, e cosa si vede (come aggiorna_bloccato dell'orologio).
 static void aggiorna_bloccato(void)
 {
@@ -187,7 +191,7 @@ static void aggiorna_bloccato(void)
         case RETE_COLLEGATA: w = "wifi ok"; break;
         case RETE_IN_COLLEGAMENTO: w = "wifi..."; break;
         case RETE_NESSUNA_SALVATA: w = "nessun wifi"; break;
-        default: w = "wifi spento"; break;
+        default: w = telefono_pronto() ? "telefono ok" : "wifi spento"; break;
     }
     const char *p = stato_pc == 1 ? "PC ok" : stato_pc == 2 ? "PC no" : "PC ?";
     char b[16] = "--%";
@@ -542,13 +546,25 @@ static void tocco_aggiorna(lv_event_t *e)
 }
 
 // Schermata Wifi (wifi_schermo.c, come l'orologio): aggiungere una rete senza cavo. Mai mentre la voce lavora o si scarica un
-// aggiornamento: ferma il giro della wifi. Dal tasto in alto a destra (sempre, anche da bloccato: senza wifi non si sblocca)
-// e dalle Impostazioni.
+// aggiornamento: ferma il giro della wifi. Dalle Impostazioni, e solo con la wifi accesa (dall'08/12/2026 e' spenta di partenza).
 static void tocco_wifi(lv_event_t *e)
 {
     (void)e;
     if (voce_occupata || scarico_in_corso) { lv_label_set_text(l_fascia, "Wifi: aspetta che finisca"); return; }
+    if (!rete_attiva()) { lv_label_set_text(l_fascia, "Accendi prima la wifi"); return; }
     wifi_schermo_apri();
+}
+
+// Interruttore Wifi, nelle Impostazioni (08/12/2026, callback di LVGL, blocco gia' preso): accende o spegne la radio, salvato
+// subito (di partenza e' spenta). Mai mentre si scarica un aggiornamento: lo spegnimento lo taglierebbe.
+static lv_obj_t *tasto_wifi_testo = NULL;
+static void tocco_wifi_interruttore(lv_event_t *e)
+{
+    (void)e;
+    if (scarico_in_corso) { lv_label_set_text(l_fascia, "Wifi: aspetta che finisca"); return; }
+    const bool si = !rete_attiva();
+    rete_imposta_attiva(si);
+    lv_label_set_text_fmt(tasto_wifi_testo, "Wifi: %s", si ? "accesa" : "spenta");
 }
 
 static void tocco_stato(lv_event_t *e) { (void)e; lv_label_set_text(l_fascia, "Chiedo al PC..."); spedisci("{\"t\":\"stato\"}"); }
@@ -595,7 +611,9 @@ static void disegna_impostazioni(lv_obj_t *schermo)
     snprintf(testo, sizeof testo, "Consumo: %s", nome_consumo(consumo));
     tasto_impostazione(testo, tocco_consumo, &tasto_consumo_testo);
     tasto_impostazione("Aggiorna", tocco_aggiorna, NULL);   // dopo Volume, come l'orologio
-    tasto_impostazione("Wifi", tocco_wifi, NULL);
+    snprintf(testo, sizeof testo, "Wifi: %s", rete_attiva() ? "accesa" : "spenta");
+    tasto_impostazione(testo, tocco_wifi_interruttore, &tasto_wifi_testo);
+    tasto_impostazione("Reti wifi", tocco_wifi, NULL);
     tasto_impostazione("Stato", tocco_stato, NULL);
     tasto_impostazione("Blocca", tocco_blocca, NULL);
     tasto_impostazione("Spegni", tocco_spegni, NULL);
@@ -1690,9 +1708,7 @@ static void disegna(void)
     lv_obj_align(tasto_silenzio, LV_ALIGN_TOP_LEFT, 124, 52);
     silenzio_icona_bloccato();
     lv_obj_add_flag(tasto_silenzio, LV_OBJ_FLAG_HIDDEN);
-    // In alto a destra il Wifi (come l'orologio), sempre in vista: fuori casa serve proprio quando non c'e' rete.
-    lv_obj_t *wifi = tasto(s, LV_SYMBOL_WIFI, tocco_wifi, 0, 52, 40, &lv_font_montserrat_24, NULL);
-    lv_obj_align(wifi, LV_ALIGN_TOP_RIGHT, -72, 54);
+    // Il tasto Wifi in alto a destra non c'e' piu' (08/12/2026): la wifi e' spenta di partenza e si accende dalle Impostazioni.
 
     l_fascia = etichetta(s, &lv_font_montserrat_16, COLORE_TENUE, AREA_L, 100);
     lv_label_set_long_mode(l_fascia, LV_LABEL_LONG_DOT);
@@ -1770,8 +1786,17 @@ static void aggiorna_da(cJSON *r, bool ok, const char *motivo)
     fascia(riga);
     ponte_chiudi();   // lo scaricamento apre la sua connessione (LEZIONI_OROLOGIO.md: memoria per AES e TLS)
     scarico_in_corso = true;
+    // Col telefono collegato o con la wifi spenta dalle Impostazioni (08/12/2026): l'aggiornamento si scarica sempre dalla wifi,
+    // accesa per l'occasione (rete_forza) e rilasciata a ogni uscita, poi il ritocco di veglia la rispegne.
+    if (!rete_forza(true) || !rete_attendi(60000)) {
+        scarico_in_corso = false;
+        rete_forza(false);
+        errore("aggiorna", "Aggiornamento: serve la wifi");
+        return;
+    }
     aggiorna_esito_t e = aggiorna_scarica(u->valuestring, (size_t)d->valuedouble, s->valuestring, avanzamento);
     scarico_in_corso = false;
+    rete_forza(false);
     if (e != AGGIORNA_OK) { errore("aggiorna", aggiorna_esito_testo(e)); return; }
     fascia("Aggiornato e verificato: riavvio");
     vTaskDelay(pdMS_TO_TICKS(1500));
@@ -1874,7 +1899,7 @@ static void dialogo(void *arg)
         if (xQueueReceive(richieste, &r, pdMS_TO_TICKS(1000)) != pdTRUE) {
             // Niente in coda: la telemetria, se la voce non lavora e la wifi c'e'. In Risparmio a schermo spento non parte da
             // sola, nemmeno a ritentare (come l'orologio): gli eventi aspettano nella coda lo schermo acceso.
-            if (!voce_occupata && (schermo_acceso || consumo == CONSUMO_IN_ASCOLTO) && rete_fase() == RETE_COLLEGATA
+            if (!voce_occupata && (schermo_acceso || consumo == CONSUMO_IN_ASCOLTO) && in_linea_rete()
                 && memoria_abbinato() && telemetria_da_mandare()
                 && (int32_t)(adesso_ms() - telemetria_dopo) >= 0) {
                 if (telemetria_manda()) { telemetria_attesa = TELEMETRIA_RIPROVA_MS; telemetria_dopo = adesso_ms() + TELEMETRIA_PAUSA_MS; }
@@ -2745,6 +2770,27 @@ static void processore_avvia(void)
     if (e != ESP_OK) ESP_LOGW(TAG, "processore lento non attivo: %s", esp_err_to_name(e));
 }
 
+// Bluetooth col telefono (08/12/2026, telefono.c): parte una volta sola, dopo TELEFONO_DOPO_MS dall'avvio.
+#define TELEFONO_DOPO_MS 6000
+static bool telefono_tentato = false;
+
+// Il codice di abbinamento (sei cifre) sullo schermo, e lo schermo si accende: senza vederlo nessuno si abbina. Lo chiama il
+// compito del Bluetooth, mai quello di LVGL: il blocco di LVGL si prende qui.
+static void mostra_codice(const char *testo)
+{
+    lvgl_port_lock(0);
+    accendi_bloccato();
+    lv_label_set_text(l_fascia, testo);
+    lvgl_port_unlock();
+}
+
+static void avvia_telefono(void *arg)
+{
+    (void)arg;
+    telefono_avvia(mostra_codice);
+    vTaskDelete(NULL);
+}
+
 static void veglia(void *arg)
 {
     (void)arg;
@@ -2782,9 +2828,21 @@ static void veglia(void *arg)
         // spegne 3 s dopo l'ultimo scambio (rete_dormi). La riaccendono lo schermo che si accende (rotella, tocco) e la rotella
         // premuta per registrare, entro questo giro; ogni messaggio da spedire la riaccende da se' (ponte_manda). In ascolto
         // la tiene accesa. Il processore va veloce con lo schermo acceso e mentre la voce o un aggiornamento lavorano.
+        // Col telefono collegato (08/12/2026) i messaggi passano di li': wifi spenta anche a schermo acceso, salvo aggiornamento,
+        // schermata Wifi e programma in prova. Con la wifi spenta dalle Impostazioni sta ferma sempre (se il Watcher e' abbinato:
+        // l'abbinamento passa dal PC). Se il telefono non risponde, ponte_manda la riaccende da solo, se e' accesa nelle Impostazioni.
         rete_cura();
         const bool voce_in_giro = tasto_giu || posto.pieno || a >= 0 || voce_occupata || audio_in_uso;
-        if (consumo == CONSUMO_RISPARMIO && !acceso && !voce_in_giro && !scarico_in_corso
+        if (!telefono_tentato && t >= TELEFONO_DOPO_MS && !aggiorna_in_prova()) {
+            // Dopo l'avvio e dopo la conferma del PC per un programma nuovo: la memoria interna del Bluetooth non deve
+            // contendere il primo collegamento. Un compito a parte, con la sua pila: telefono_avvia apre NimBLE.
+            telefono_tentato = true;
+            if (xTaskCreate(avvia_telefono, "bt_avvio", 6144, NULL, 4, NULL) != pdPASS) errore("telefono", "Bluetooth: compito non creato");
+        }
+        if ((telefono_pronto() || !rete_attiva()) && memoria_abbinato() && !scarico_in_corso && !wifi_schermo_aperto()
+            && !aggiorna_in_prova()) {
+            rete_dormi();
+        } else if (consumo == CONSUMO_RISPARMIO && !acceso && !voce_in_giro && !scarico_in_corso
             && uxQueueMessagesWaiting(richieste) == 0 && !wifi_schermo_aperto() && !aggiorna_in_prova()) {
             rete_dormi();
         } else if (acceso || voce_in_giro || consumo == CONSUMO_IN_ASCOLTO) {
@@ -2800,7 +2858,7 @@ static void veglia(void *arg)
         if (sbloccato && scade_s > 0 && tm.tm_year + 1900 >= 2025 && (int64_t)ora >= scade_s) bloccato_ora();   // mezzanotte del PC
         // Schermata dell'assistente: si chiede da sola a schermo acceso, sbloccati e con la wifi, mai mentre la voce lavora
         // (si riprova al giro dopo); poi il "visto" dopo PUNTO_VISTO_MS in vista. Come l'orologio (ritocco).
-        const bool in_linea = sbloccato && memoria_abbinato() && rete_fase() == RETE_COLLEGATA && !voce_occupata;
+        const bool in_linea = sbloccato && memoria_abbinato() && in_linea_rete() && !voce_occupata;
         if (in_linea && schermo_acceso && (punto_da_chiedere || t - punto_chiesto_ms >= PUNTO_OGNI_MS)) {
             if (spedisci_come("{\"t\":\"punto\"}", true)) { punto_da_chiedere = false; punto_chiesto_ms = t; }
             // Le approvazioni allo stesso ritmo (come l'orologio), salvo un "non_ancora" recente del PC.
