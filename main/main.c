@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <time.h>
+#include <sys/time.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -203,7 +204,7 @@ static void aggiorna_bloccato(void)
     struct tm t;
     localtime_r(&adesso, &t);
     if (t.tm_year + 1900 >= 2025) lv_label_set_text_fmt(l_ora, "%02d:%02d", t.tm_hour, t.tm_min);
-    else lv_label_set_text(l_ora, "--:--");   // ora non ancora presa dal wifi
+    else lv_label_set_text(l_ora, "--:--");   // ora non ancora presa (wifi o PC via telefono)
     const bool abbinato = memoria_abbinato();
     if (!(abbinato && sbloccato)) in_impostazioni = false;   // bloccato: le Impostazioni si chiudono con lo schermo
     visibile(assistente, abbinato && sbloccato && !in_impostazioni);
@@ -876,6 +877,20 @@ static void silenzio_leggi(const cJSON *r)
     if (si != voce_silenziata) silenzio_imposta(si, false);
 }
 
+// `ts` di una risposta a "punto" (08/12/2026): l'ora del PC in secondi. Con la wifi spenta non c'e' SNTP, quindi si regola
+// l'orologio da qui se differisce di oltre 30 s.
+static void ora_leggi(const cJSON *r)
+{
+    const cJSON *x = cJSON_GetObjectItemCaseSensitive(r, "ts");
+    if (!cJSON_IsNumber(x) || x->valuedouble < 1700000000.0) return;
+    const time_t pc = (time_t)x->valuedouble;
+    const time_t qui = time(NULL);
+    if (qui > pc + 30 || qui < pc - 30) {
+        struct timeval tv = { .tv_sec = pc, .tv_usec = 0 };
+        settimeofday(&tv, NULL);
+    }
+}
+
 static void tocco_letto_tutto(lv_event_t *e)
 {
     (void)e;
@@ -1106,6 +1121,7 @@ static void scelta_riaccendi(void)
 // una risposta aperto non si annuncia (quella risposta si e' appena sentita o vista) e l'id conta come gia' annunciato.
 static void punto_ricevi(const cJSON *r)
 {
+    ora_leggi(r);
     silenzio_leggi(r);   // lo stato della voce vale anche se il punto non cambia (scelta del 03/12/2026)
     if (!punto || !punto_nuovo) return;
     punto_t *q = punto_nuovo;
