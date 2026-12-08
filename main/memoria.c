@@ -269,6 +269,24 @@ void memoria_imposta_volume(int v)
     nvs_close(h);
 }
 
+// Wifi accesa o spenta (08/12/2026): chiave u8 "wifi_on" (0 spenta, 1 accesa). Assente o fuori elenco vale spenta.
+bool memoria_wifi_accesa(void)
+{
+    nvs_handle_t h;
+    uint8_t v = 0;
+    if (apri(NVS_READONLY, &h)) { nvs_get_u8(h, "wifi_on", &v); nvs_close(h); }
+    return v == 1;
+}
+
+void memoria_imposta_wifi_accesa(bool si)
+{
+    nvs_handle_t h;
+    if (!apri(NVS_READWRITE, &h)) return;
+    nvs_set_u8(h, "wifi_on", si ? 1 : 0);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
 // Chi risponde ai messaggi nuovi (02/12/2026 sera): uno dei MOTORE_* (dal 03/12/2026 anche Scaleway e Claude API, dal 08/12/2026 Google), di partenza Claude.
 int memoria_motore(void)
 {

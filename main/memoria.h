@@ -68,6 +68,11 @@ void memoria_imposta_velocita(int v);
 #define VOLUME_PARTENZA 2
 int memoria_volume(void);              // VOLUME_PARTENZA se non salvato
 void memoria_imposta_volume(int v);
+// Wifi accesa o spenta (08/12/2026, Impostazioni > Wifi): di partenza SPENTA, anche per un Watcher che non l'ha mai salvata (chiave
+// "wifi_on" assente). Spenta, la radio resta ferma e i messaggi passano dal Bluetooth col telefono; si accende da sola solo per
+// un aggiornamento (aggiorna_da in main.c), la schermata Wifi e un programma appena arrivato (rete.c).
+bool memoria_wifi_accesa(void);
+void memoria_imposta_wifi_accesa(bool si);
 // Chi risponde ai messaggi nuovi (02/12/2026 sera, come l'orologio e la scelta Claude | Locale dell'app): Claude, oppure il
 // modello locale sul PC. Vale solo se il PC lo offre (campo `loc` del punto); di partenza Claude. Dal 03/12/2026 anche i modelli a
 // consumo, se il PC li offre (campo `cl`): Scaleway, Claude API e Google.
