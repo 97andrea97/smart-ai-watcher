@@ -269,7 +269,7 @@ void memoria_imposta_volume(int v)
     nvs_close(h);
 }
 
-// Chi risponde ai messaggi nuovi (02/12/2026 sera): uno dei MOTORE_* (dal 03/12/2026 anche Scaleway e Claude API), di partenza Claude.
+// Chi risponde ai messaggi nuovi (02/12/2026 sera): uno dei MOTORE_* (dal 03/12/2026 anche Scaleway e Claude API, dal 08/12/2026 Google), di partenza Claude.
 int memoria_motore(void)
 {
     nvs_handle_t h;

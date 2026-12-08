@@ -561,8 +561,8 @@ static void tocco_spegni(lv_event_t *e) { (void)e; spegni_chiesto = true; svegli
 // punto; motore_offerto e tocco_motore stanno dopo. La scrive il compito di LVGL, la legge `parla`.
 static volatile int motore_scelto = MOTORE_CLAUDE;
 static lv_obj_t *tasto_motore = NULL, *tasto_motore_testo = NULL;
-static const char *const MOTORE_NOMI[MOTORE_N] = { "Claude", "Locale", "Scaleway", "Claude API" };
-static const char *const MOTORE_MOD[MOTORE_N] = { "claude", "locale", "scaleway", "claude-api" };   // il campo `mod` per il PC
+static const char *const MOTORE_NOMI[MOTORE_N] = { "Claude", "Locale", "Scaleway", "Claude API", "Google" };
+static const char *const MOTORE_MOD[MOTORE_N] = { "claude", "locale", "scaleway", "claude-api", "google" };   // il campo `mod` per il PC
 static void tocco_motore(lv_event_t *e);
 
 static lv_obj_t *tasto_impostazione(const char *testo, lv_event_cb_t cb, lv_obj_t **scritta)
