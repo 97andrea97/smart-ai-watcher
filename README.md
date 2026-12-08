@@ -14,7 +14,7 @@ Le scelte e l'interfaccia sono quelle del firmware dell'orologio (`orologio/main
 tutto cio' che si legge o si tocca sta nel rettangolo centrale da 300 px, dentro il cerchio.
 
 - **In alto**: batteria, wifi e PC (la batteria in rosso sotto il 20% senza cavo), l'ora; a sinistra la rotella delle
-  **Impostazioni** e, subito a destra, l'**altoparlante** (solo da sbloccato), a destra il **Wifi** (sempre). Sotto, la fascia
+  **Impostazioni** e, subito a destra, l'**altoparlante** (solo da sbloccato). Il tasto Wifi non c'e' piu': si accende dalle Impostazioni. Sotto, la fascia
   con cio' che il Watcher sta facendo.
 - **Altoparlante** (44 x 44 px, scelta del 03/12/2026, uguale all'orologio): silenzia (icona barrata) o riattiva la voce dell'AI
   su tutto il PC, quindi anche per telefono, PC e orologio insieme. Lo stato sta sul PC, che lo dice a ogni aggiornamento della
@@ -51,7 +51,14 @@ tutto cio' che si legge o si tocca sta nel rettangolo centrale da 300 px, dentro
   la frase; il PC sblocca fino a mezzanotte. Un rifiuto dice solo "Errore PIN".
 - **Batteria**: sotto il 20% una scritta e un lampo ambra (una volta per discesa); al 10% per 3 letture di fila, senza cavo,
   con la tensione non sopra 3,8 V, mai nel primo minuto ne' durante un aggiornamento, si spegne da solo.
-- **Wifi**: le reti salvate (un tocco le prova), "Cerca nuove", password con la tastiera 7x6 a quattro pagine (solo ASCII).
+- **Wifi spenta di partenza** (08/12/2026, anche sui Watcher gia' in uso): Impostazioni > "Wifi: spenta/accesa", salvata
+  nella memoria. Spenta, la radio e' ferma davvero e il Watcher parla col PC dal telefono via Bluetooth. Un aggiornamento
+  del programma accende la wifi da solo e la rispegne a ogni uscita; senza reti salvate l'aggiornamento dice "serve la wifi".
+- **Bluetooth col telefono** (come l'orologio, stesso `telefono.c`, nome "smart-ai watcher"): parte 6 s dopo l'avvio.
+  Il primo abbinamento mostra a schermo un codice di sei cifre da digitare nel telefono; poi i messaggi passano di li', e
+  se il telefono non conferma si ripiega sulla wifi (se accesa). Con il telefono collegato la riga di stato dice "telefono ok".
+  L'app telefono oggi regge un solo dispositivo alla volta: per orologio e Watcher insieme servono due collegamenti.
+- **Reti wifi**: le reti salvate (un tocco le prova), "Cerca nuove", password con la tastiera 7x6 a quattro pagine (solo ASCII).
   Una rete gia' salvata non chiede di nuovo la password (dall'elenco trovato e con Riprova); Password la cambia.
 - **Spegnere**: Impostazioni > Spegni, col cavo staccato (col cavo collegato l'alimentazione resta e lo schermo lo dice).
 - Ogni passo lascia una riga nella fascia, anche quando riesce; un errore dice la fase e il codice. Se la voce si ferma, la
@@ -62,6 +69,7 @@ tutto cio' che si legge o si tocca sta nel rettangolo centrale da 300 px, dentro
 
 | Orologio | Watcher | Perche' |
 |---|---|---|
+| Wifi di partenza accesa (si puo' spegnere) | Wifi spenta di partenza, tasto solo nelle Impostazioni | richiesta del proprietario, 08/12/2026 |
 | Vibrazione | Luce tenue che resta accesa finche' non si e' visto | il Watcher non ha il motorino |
 | PWR accende e spegne lo schermo | un clic della rotella, o un tocco per accendere | la rotella tenuta registra |
 | PWR tenuto 2,5 s spegne | Impostazioni > Spegni | la rotella tenuta registra; il pacchetto della scheda spegne solo con `bsp_system_shutdown` |
