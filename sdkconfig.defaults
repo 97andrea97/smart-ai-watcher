@@ -98,3 +98,28 @@ CONFIG_LV_FONT_MONTSERRAT_18=y
 CONFIG_LV_FONT_MONTSERRAT_24=y
 # Niente esempi ne' demo: le loro cartelle sono vuote nella copia (components/LEGGIMI.md).
 CONFIG_LV_BUILD_EXAMPLES=n
+
+# ---- Bluetooth col telefono (08/12/2026, main/telefono.c) ----
+# NimBLE, solo periferica con un collegamento, memoria del Bluetooth nella PSRAM per lasciare la interna a schermo e wifi.
+# Abbinamento solo LE Secure Connections col codice a schermo, ricordato nella NVS (al massimo 3 telefoni).
+# Nomi verificati nei Kconfig di ESP-IDF v5.2.1 (bt/host/nimble/Kconfig.in e bt/controller/esp32c3/Kconfig.in, usato anche dall'S3).
+# Quelli dell'orologio che in v5.2.1 non esistono (BT_CTRL_BLE_SCAN, BT_CTRL_RUN_IN_FLASH_ONLY, BT_CTRL_DTM_ENABLE) non si scrivono.
+CONFIG_BT_ENABLED=y
+CONFIG_BT_NIMBLE_ENABLED=y
+CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
+CONFIG_BT_NIMBLE_ROLE_CENTRAL=n
+CONFIG_BT_NIMBLE_ROLE_OBSERVER=n
+CONFIG_BT_NIMBLE_ROLE_PERIPHERAL=y
+CONFIG_BT_NIMBLE_ROLE_BROADCASTER=y
+CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1
+CONFIG_BT_NIMBLE_MAX_BONDS=3
+CONFIG_BT_NIMBLE_NVS_PERSIST=y
+CONFIG_BT_NIMBLE_SM_LEGACY=n
+CONFIG_BT_NIMBLE_SM_SC=y
+CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=517
+CONFIG_BT_NIMBLE_LOG_LEVEL_WARNING=y
+CONFIG_BT_CTRL_BLE_MAX_ACT=2
+# La radio dorme fra un evento e l'altro del collegamento.
+CONFIG_BT_CTRL_MODEM_SLEEP=y
+CONFIG_BT_CTRL_MODEM_SLEEP_MODE_1=y
+CONFIG_BT_CTRL_LPCLK_SEL_MAIN_XTAL=y
