@@ -84,6 +84,11 @@ void memoria_imposta_wifi_accesa(bool si);
 #define MOTORE_N          5
 int memoria_motore(void);              // MOTORE_CLAUDE se non salvato
 void memoria_imposta_motore(int m);
+// Modello ed effort scelti (08/12/2026): la posizione nell'elenco `mv` del motore e in `ef` del punto, -1 = decide il PC.
+int memoria_modello(int motore);       // -1 se non salvato
+void memoria_imposta_modello(int motore, int i);
+int memoria_effort(void);              // -1 se non salvato
+void memoria_imposta_effort(int i);
 // Segreto dell'approvatore (come l'orologio): 64 esadecimali minuscoli, solo qui. false se non c'e' (o e' rovinato).
 bool memoria_segreto_approva(char hex[65]);
 bool memoria_imposta_segreto_approva(const char *hex);   // false se non scritto

@@ -581,6 +581,13 @@ static lv_obj_t *tasto_motore = NULL, *tasto_motore_testo = NULL;
 static const char *const MOTORE_NOMI[MOTORE_N] = { "Claude", "Locale", "Scaleway", "Claude API", "Google" };
 static const char *const MOTORE_MOD[MOTORE_N] = { "claude", "locale", "scaleway", "claude-api", "google" };   // il campo `mod` per il PC
 static void tocco_motore(lv_event_t *e);
+// Modello ed effort (08/12/2026, come l'orologio e l'app): la posizione nell'elenco del PC (punto->mv del motore, punto->ef), -1 =
+// decide il PC. Uno per motore, salvati nel Watcher; l'effort vale solo per Claude. Li scrive il compito di LVGL, li legge `parla`.
+static volatile int8_t modello_scelto[MOTORE_N] = { -1, -1, -1, -1, -1 };
+static volatile int8_t effort_scelto = -1;
+static lv_obj_t *tasto_modello = NULL, *tasto_modello_testo = NULL, *tasto_effort = NULL, *tasto_effort_testo = NULL;
+static void tocco_modello(lv_event_t *e);
+static void tocco_effort(lv_event_t *e);
 
 static lv_obj_t *tasto_impostazione(const char *testo, lv_event_cb_t cb, lv_obj_t **scritta)
 {
@@ -605,6 +612,11 @@ static void disegna_impostazioni(lv_obj_t *schermo)
     snprintf(testo, sizeof testo, "Risponde: %s", MOTORE_NOMI[motore_scelto]);
     tasto_motore = tasto_impostazione(testo, tocco_motore, &tasto_motore_testo);
     lv_obj_add_flag(tasto_motore, LV_OBJ_FLAG_HIDDEN);
+    // Modello ed effort (08/12/2026): subito sotto, nascosti finche' il PC non manda gli elenchi (scrivi_motore_bloccato).
+    tasto_modello = tasto_impostazione("Modello: dal PC", tocco_modello, &tasto_modello_testo);
+    lv_obj_add_flag(tasto_modello, LV_OBJ_FLAG_HIDDEN);
+    tasto_effort = tasto_impostazione("Effort: dal PC", tocco_effort, &tasto_effort_testo);
+    lv_obj_add_flag(tasto_effort, LV_OBJ_FLAG_HIDDEN);
     snprintf(testo, sizeof testo, "Suono: %s", nome_modalita(modalita));
     tasto_impostazione(testo, tocco_modalita, &tasto_modalita_testo);
     scrivi_volume(testo, sizeof testo, livello_volume);
@@ -651,11 +663,18 @@ typedef struct { char id[33]; char c[8]; char g[8]; char d[8]; char a[24]; char 
 // rv: il PC lega una risposta a voce alla voce toccata (tasti Rispondi); loc: il PC ha il modello locale (scelta Claude | Locale);
 // u: l'ultimo messaggio dell'utente (PROTOCOLLO.md del PC, "Risposte e motore dal dispositivo"). Un PC di prima non li manda.
 // cl (03/12/2026): i modelli a consumo che il PC offre, un bit per MOTORE_SCALEWAY e MOTORE_CLAUDE_API.
+#define PUNTO_MV_N 8    // modelli per motore ed effort tenuti (il PC ne offre 4 o 5)
+#define PUNTO_MV_L 28   // ASSOLUTO: il PC taglia le etichette a 24 caratteri
 typedef struct {
     char id[33];
     double quando;
     bool audio, letto, rv, loc;
     uint8_t cl;
+    // mv, ef (08/12/2026): le etichette dei modelli di ogni motore (MOTORE_*) e degli effort di Claude, nell'ordine del PC.
+    char mv[MOTORE_N][PUNTO_MV_N][PUNTO_MV_L];
+    int8_t nmv[MOTORE_N];
+    char ef[PUNTO_MV_N][PUNTO_MV_L];
+    int8_t nef;
     char u[PUNTO_U];
     int n[PUNTO_SEZIONI], nv[PUNTO_SEZIONI];   // voci in tutto, voci arrivate
     voce_punto_t v[PUNTO_SEZIONI][PUNTO_VOCI];
@@ -690,9 +709,32 @@ static int motore_effettivo(void)
     return motore_offerto(m) ? m : MOTORE_CLAUDE;
 }
 
+// Modello ed effort che valgono davvero: la scelta se c'e' ancora nell'elenco del PC, altrimenti -1. Col blocco di LVGL.
+static int modello_effettivo(int m)
+{
+    const int i = modello_scelto[m];
+    return punto && i >= 0 && i < punto->nmv[m] ? i : -1;
+}
+
+static int effort_effettivo(void)
+{
+    const int i = effort_scelto;
+    return punto && i >= 0 && i < punto->nef ? i : -1;
+}
+
 static void scrivi_motore_bloccato(void)
 {
-    if (tasto_motore_testo) lv_label_set_text_fmt(tasto_motore_testo, "Risponde: %s", MOTORE_NOMI[motore_effettivo()]);
+    const int m = motore_effettivo();
+    if (tasto_motore_testo) lv_label_set_text_fmt(tasto_motore_testo, "Risponde: %s", MOTORE_NOMI[m]);
+    const int v = modello_effettivo(m), ef = effort_effettivo();
+    if (tasto_modello) {
+        visibile(tasto_modello, punto && punto->nmv[m] > 0);
+        lv_label_set_text_fmt(tasto_modello_testo, "Modello: %s", v >= 0 ? punto->mv[m][v] : "dal PC");
+    }
+    if (tasto_effort) {
+        visibile(tasto_effort, m == MOTORE_CLAUDE && punto && punto->nef > 0);
+        lv_label_set_text_fmt(tasto_effort_testo, "Effort: %s", ef >= 0 ? punto->ef[ef] : "dal PC");
+    }
 }
 static char scelta_inviata[33];                       // la domanda a cui si e' appena risposto: finche' c'e' nel messaggio i suoi tasti restano spenti (col blocco di LVGL)
 static uint32_t punto_chiesto_ms = 0;                 // solo veglia
@@ -817,6 +859,26 @@ static void tocco_motore(lv_event_t *e)
     }
     motore_scelto = prossimo;
     memoria_imposta_motore(prossimo);
+    scrivi_motore_bloccato();
+}
+
+// Modello ed effort (08/12/2026, come l'orologio): un tocco passa al prossimo dell'elenco del PC; dopo l'ultimo torna "dal PC".
+static void tocco_modello(lv_event_t *e)
+{
+    (void)e;
+    const int m = motore_effettivo();
+    const int prossimo = modello_effettivo(m) + 1;
+    modello_scelto[m] = (int8_t)(punto && prossimo < punto->nmv[m] ? prossimo : -1);
+    memoria_imposta_modello(m, modello_scelto[m]);
+    scrivi_motore_bloccato();
+}
+
+static void tocco_effort(lv_event_t *e)
+{
+    (void)e;
+    const int prossimo = effort_effettivo() + 1;
+    effort_scelto = (int8_t)(punto && prossimo < punto->nef ? prossimo : -1);
+    memoria_imposta_effort(effort_scelto);
     scrivi_motore_bloccato();
 }
 
@@ -1138,6 +1200,18 @@ static void punto_ricevi(const cJSON *r)
         if (!cJSON_IsString(nuvola)) continue;
         for (int m = MOTORE_SCALEWAY; m < MOTORE_N; m++)
             if (strcmp(nuvola->valuestring, MOTORE_MOD[m]) == 0) q->cl |= (uint8_t)(1u << m);
+    }
+    // mv, ef (08/12/2026): un elemento che non e' un testo chiude l'elenco, cosi' le posizioni restano quelle del PC.
+    const cJSON *mv = cJSON_GetObjectItemCaseSensitive(r, "mv"), *el = NULL;
+    for (int m = 0; m < MOTORE_N && cJSON_IsObject(mv); m++) {
+        cJSON_ArrayForEach(el, cJSON_GetObjectItemCaseSensitive(mv, MOTORE_MOD[m])) {
+            if (!cJSON_IsString(el) || q->nmv[m] >= PUNTO_MV_N) break;
+            copia(q->mv[m][q->nmv[m]++], PUNTO_MV_L, el);
+        }
+    }
+    cJSON_ArrayForEach(el, cJSON_GetObjectItemCaseSensitive(r, "ef")) {
+        if (!cJSON_IsString(el) || q->nef >= PUNTO_MV_N) break;
+        copia(q->ef[q->nef++], PUNTO_MV_L, el);
     }
     copia(q->u, sizeof q->u, cJSON_GetObjectItemCaseSensitive(r, "u"));
     const cJSON *sez = NULL;
@@ -2425,8 +2499,13 @@ static bool registra_e_manda(char *risposta)
     if (sbloccato && risp_id[0]) {
         if (risp_sigla[0]) snprintf(giro.extra, sizeof giro.extra, ",\"f\":\"%.32s\",\"g\":\"%.7s\"", risp_id, risp_sigla);
         else snprintf(giro.extra, sizeof giro.extra, ",\"f\":\"%.32s\"", risp_id);
-    } else if (sbloccato && motore_effettivo() != MOTORE_CLAUDE) {   // Locale, Scaleway o Claude API, se il PC lo offre (03/12/2026)
-        snprintf(giro.extra, sizeof giro.extra, ",\"mod\":\"%s\"", MOTORE_MOD[motore_effettivo()]);
+    } else if (sbloccato) {   // Locale, Scaleway o Claude API, se il PC lo offre (03/12/2026); modello ed effort (08/12/2026)
+        const int m = motore_effettivo(), v = modello_effettivo(m), ef = m == MOTORE_CLAUDE ? effort_effettivo() : -1;
+        if (m != MOTORE_CLAUDE || v >= 0 || ef >= 0) {
+            int k = snprintf(giro.extra, sizeof giro.extra, ",\"mod\":\"%s\"", MOTORE_MOD[m]);
+            if (v >= 0) k += snprintf(giro.extra + k, sizeof giro.extra - k, ",\"vi\":%d", v);
+            if (ef >= 0) snprintf(giro.extra + k, sizeof giro.extra - k, ",\"ei\":%d", ef);
+        }
     }
     if (risp_id[0]) { risp_id[0] = 0; risp_sigla[0] = 0; aggiorna_rispondi_bloccato(); }
     lvgl_port_unlock();
@@ -2903,6 +2982,8 @@ void app_main(void)
     velocita = memoria_velocita();
     livello_volume = memoria_volume();   // prima di disegnare e di suonare; un aggiornamento non lo cambia (02/12/2026)
     voce_volume = VOLUME_LIVELLI[livello_volume];
+    for (int m = 0; m < MOTORE_N; m++) modello_scelto[m] = (int8_t)memoria_modello(m);
+    effort_scelto = (int8_t)memoria_effort();
     motore_scelto = memoria_motore();   // prima di disegnare: il tasto Claude | Locale mostra quello salvato
     telemetria_avvia();
     richieste = xQueueCreate(4, sizeof(richiesta_t));

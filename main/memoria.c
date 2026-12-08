@@ -305,6 +305,43 @@ void memoria_imposta_motore(int m)
     nvs_close(h);
 }
 
+// Modello ed effort (08/12/2026): un numero piccolo per chiave ("modv0".."modv4", "effort"), -1 = decide il PC.
+static int leggi_i8(const char *k)
+{
+    nvs_handle_t h;
+    int8_t v = -1;
+    if (apri(NVS_READONLY, &h)) { nvs_get_i8(h, k, &v); nvs_close(h); }
+    return v < -1 ? -1 : v;
+}
+
+static void scrivi_i8(const char *k, int v)
+{
+    nvs_handle_t h;
+    if (v < -1 || v > 63 || !apri(NVS_READWRITE, &h)) return;
+    nvs_set_i8(h, k, (int8_t)v);
+    nvs_commit(h);
+    nvs_close(h);
+}
+
+int memoria_modello(int motore)
+{
+    char k[8];
+    if (motore < 0 || motore >= MOTORE_N) return -1;
+    snprintf(k, sizeof k, "modv%d", motore);
+    return leggi_i8(k);
+}
+
+void memoria_imposta_modello(int motore, int i)
+{
+    char k[8];
+    if (motore < 0 || motore >= MOTORE_N) return;
+    snprintf(k, sizeof k, "modv%d", motore);
+    scrivi_i8(k, i);
+}
+
+int memoria_effort(void) { return leggi_i8("effort"); }
+void memoria_imposta_effort(int i) { scrivi_i8("effort", i); }
+
 // Segreto dell'approvatore (come l'orologio, PROTOCOLLO.md del PC "Approvazioni dall'orologio"): 64 esadecimali minuscoli,
 // generati qui e tenuti solo qui. Si scrive PRIMA di mandarlo al PC; non va mai nel registro ne' sullo schermo.
 bool memoria_segreto_approva(char hex[65])
