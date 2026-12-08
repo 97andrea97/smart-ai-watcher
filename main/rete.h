@@ -80,6 +80,12 @@ void rete_veloce(bool si);
 bool rete_dormi(void);
 bool rete_sveglia(void);
 bool rete_dorme(void);
+// Wifi accesa o spenta dalle Impostazioni (08/12/2026, memoria_wifi_accesa). Spenta: la radio non parte, ponte_manda senza telefono
+// dice PONTE_SENZA_RETE e rete_sveglia non fa niente (false). rete_forza(true) la accende per un aggiornamento anche se spenta
+// (false dopo, anche se fallisce); rete_attiva e' la scelta salvata, non lo stato della radio (quello e' rete_fase).
+bool rete_attiva(void);
+void rete_imposta_attiva(bool si);
+bool rete_forza(bool si);
 // Da chiamare spesso (main.c, veglia): fa partire la scansione diradata quando la sua attesa e' finita.
 // Dopo un giro senza collegamento (hotspot spento) la scansione dopo aspetta 1, 2, 3, poi 5 s: prima ripartiva subito,
 // con la radio sempre accesa. Un messaggio da mandare la fa partire subito.
