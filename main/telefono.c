@@ -2,6 +2,8 @@
 #include "telemetria.h"
 #include <string.h>
 #include <stdio.h>
+#include <time.h>
+#include <sys/time.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "freertos/semphr.h"
@@ -83,6 +85,18 @@ static void ricevi(struct os_mbuf *om)
     static uint8_t p[520];   // solo dal compito del Bluetooth
     uint16_t n = 0;
     if (ble_hs_mbuf_to_flat(om, p, sizeof p, &n) != 0 || n < 1) return;
+    // Ora dal telefono (11/12/2026, come l'orologio): un pacchetto solo 'T' + secondi u32 LE, a ogni collegamento. Solo sul
+    // collegamento cifrato e solo se l'ora del Watcher sbaglia di oltre 30 s. Non tocca uno scambio in corso.
+    if (n == 10 && p[0] == (PRIMO | ULTIMO) && p[1] == 5 && !p[2] && !p[3] && !p[4] && p[5] == 'T') {
+        const time_t t = (time_t)((uint32_t)p[6] | (uint32_t)p[7] << 8 | (uint32_t)p[8] << 16 | (uint32_t)p[9] << 24);
+        const time_t ora = time(NULL);
+        if (sicuro && t >= 1700000000 && (t - ora > 30 || ora - t > 30)) {
+            struct timeval tv = { .tv_sec = t, .tv_usec = 0 };
+            settimeofday(&tv, NULL);
+            ESP_LOGI(TAG, "ora dal telefono");
+        }
+        return;
+    }
     xSemaphoreTake(blocco, portMAX_DELAY);
     size_t i = 1;
     if (p[0] & PRIMO) {
