@@ -899,6 +899,11 @@ static int chiama(const char *url, const char *gettone, esp_http_client_method_t
 }
 
 static char senza_rete[96];
+// Com'e' andata l'ultima prova col telefono (11/12/2026, come l'orologio): con la wifi spenta "telefono non collegato" copriva
+// anche un telefono collegato che non rispondeva (app chiusa o in crash). Valori di telefono.h, piu' i due qui sotto.
+#define TEL_NON_PROVATO 99
+#define TEL_MEMORIA     (-9)   // busta non preparata sul Watcher (memoria o contatore): il telefono non c'entra
+static int ultimo_telefono = TEL_NON_PROVATO;
 
 const char *ponte_esito_testo(ponte_esito_t e)
 {
@@ -909,7 +914,12 @@ const char *ponte_esito_testo(ponte_esito_t e)
             // "Nessuna rete wifi" solo se nessuna rete salvata e' in vista (27/11/2026); altrimenti il collegamento e' in
             // corso o rifiutato, e si dice con che codice (wifi_err_reason_t), che cosi' arriva anche al PC.
             // Dal 28/11/2026 il motivo in parole (rete_motivo_parole), il codice solo se non si sa spiegare.
-            if (!consentita()) return "Telefono non collegato (wifi spenta)";
+            if (!consentita()) {
+                if (ultimo_telefono == TELEFONO_NON_CONSEGNATO) return "Il telefono non risponde: riapri smart-ai telefono";
+                if (ultimo_telefono == TELEFONO_SENZA_INTERNET) return "Il telefono non raggiunge internet (wifi spenta)";
+                if (ultimo_telefono == TEL_MEMORIA) return "Watcher senza memoria libera: riprova";
+                return "Telefono non collegato (wifi spenta)";
+            }
             if (n_reti == 0) return "Nessuna rete wifi salvata: aggiungila dall'app col cavo";
             if (viste_salvate == 0 || (viste_salvate < 0 && ultimo_rifiuto == WIFI_REASON_NO_AP_FOUND))
                 return "Nessuna rete salvata in vista: hotspot spento o a 5 GHz?";
@@ -955,7 +965,7 @@ static ponte_esito_t manda_col_telefono(const char *base, const char *gettone, c
     size_t cap_dati = cap + 28 + 1 > MAX_BUSTA ? cap + 28 + 1 : MAX_BUSTA;
     uint8_t *busta = cap_busta > MAX_BUSTA ? alloca_grande(cap_busta) : malloc(cap_busta);
     uint8_t *dati = cap_dati > MAX_BUSTA ? alloca_grande(cap_dati) : malloc(cap_dati);
-    int stato = TELEFONO_NON_PRONTO;
+    int stato = TEL_MEMORIA;
     if (!busta || !dati) goto fine;
     uint64_t contatore = memoria_contatore_nuovo();
     if (contatore == 0) goto fine;
@@ -972,6 +982,7 @@ static ponte_esito_t manda_col_telefono(const char *base, const char *gettone, c
     else if (stato == TELEFONO_PERSO || stato == TELEFONO_ERRORE_DOPO) segna_motivo("telefono", "perso dopo l'invio");
     else { snprintf(riga, sizeof riga, "telefono, stato %d", stato); segna_motivo("HTTP", riga); }
 fine:
+    ultimo_telefono = stato;
     misura.ms = ora_ms() - inizio;
     ESP_LOGI(TAG, "ponte via telefono: %u ms, stato %d, esito %d%s", (unsigned)misura.ms, stato, (int)esito,
              *riprova ? ", si riprova con la wifi" : "");
@@ -989,6 +1000,7 @@ ponte_esito_t ponte_manda(const char *json, size_t lung_json, bool attendi, char
     if (!memoria_ponte(base, sizeof base) || !memoria_gettone(gettone, sizeof gettone) || !memoria_chiave(chiave)) {
         return PONTE_NON_ABBINATO;
     }
+    ultimo_telefono = TEL_NON_PROVATO;
     if (telefono_pronto()) {
         bool riprova;
         const ponte_esito_t e = manda_col_telefono(base, gettone, chiave, json, lung_json, attendi, risposta, cap, &riprova);
