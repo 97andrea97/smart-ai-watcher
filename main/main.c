@@ -2123,15 +2123,27 @@ static void tempi_telemetria(int esito)
         .connessioni = ora.collegamenti - rete_inizio_giro.collegamenti,
         .apertura = ora.ms_apertura - rete_inizio_giro.ms_apertura,
         .su = bps_su, .giu = bps_giu, .cod = cod_giro, .primo_suono = 0,
+        .telefono = ora.telefono - rete_inizio_giro.telefono,
     };
     telemetria_tempi(&t);
 }
 
-// La riga dei tempi in cima al pannello, "invio 3,2 s, risposta dopo 9,8 s, scarico 4,1 s" (come l'orologio).
+// La strada del giro (12/12/2026): telefono via Bluetooth, wifi, o tutte e due se a meta' giro il telefono non ha
+// consegnato e si e' ripiegato sulla wifi.
+static const char *strada_giro(void)
+{
+    rete_statistiche_t ora;
+    rete_statistiche(&ora);
+    const bool tel = ora.telefono != rete_inizio_giro.telefono, wifi = ora.richieste != rete_inizio_giro.richieste;
+    return tel && wifi ? "telefono e wifi" : tel ? "telefono" : wifi ? "wifi" : "";
+}
+
+// La riga dei tempi in cima al pannello, "telefono: invio 3,2 s, risposta dopo 9,8 s, scarico 4,1 s" (come l'orologio).
 static void mostra_tempi(bool con_scarico)
 {
-    char riga[96];
-    int n = snprintf(riga, sizeof riga, "invio %u,%u s, risposta dopo %u,%u s", DECIMI(ms_invio), DECIMI(ms_attesa));
+    char riga[128];
+    const char *s = strada_giro();
+    int n = snprintf(riga, sizeof riga, "%s%sinvio %u,%u s, risposta dopo %u,%u s", s, *s ? ": " : "", DECIMI(ms_invio), DECIMI(ms_attesa));
     if (con_scarico && n > 0 && (size_t)n < sizeof riga) snprintf(riga + n, sizeof riga - (size_t)n, ", scarico %u,%u s", DECIMI(ms_scarico));
     lvgl_port_lock(0);
     lv_label_set_text(etichetta_tempi, riga);

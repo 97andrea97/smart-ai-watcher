@@ -975,6 +975,7 @@ static ponte_esito_t manda_col_telefono(const char *base, const char *gettone, c
     stato = telefono_manda(base, gettone, busta, (size_t)lung, attendi, ATTESA_RISPOSTA_MS, dati, cap_dati, &letti);
     if (stato == TELEFONO_NON_PRONTO || stato == TELEFONO_NON_CONSEGNATO || stato == TELEFONO_SENZA_INTERNET) goto fine;
     *riprova = false;
+    statistiche.telefono++;
     if (stato == 200) esito = !attendi ? PONTE_OK : apri(chiave, dati, letti, risposta, cap) ? PONTE_OK : PONTE_ERRORE;
     else if (stato == 204) esito = PONTE_NESSUNA_RISPOSTA;
     else if (stato == 503) esito = PONTE_PC_SPENTO;
