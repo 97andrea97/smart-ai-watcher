@@ -10,7 +10,6 @@
 #include "esp_log.h"
 #include "esp_err.h"
 #include "esp_heap_caps.h"
-#include "esp_random.h"
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
 #include "host/ble_hs.h"
@@ -55,7 +54,7 @@ static const ble_uuid128_t uuid_uscita = BLE_UUID128_INIT(0x57, 0x70, 0x47, 0x26
                                                           0x39, 0x4f, 0xb2, 0x97, 0x41, 0xf6, 0x90, 0xf5);
 
 static volatile uint16_t conn = BLE_HS_CONN_HANDLE_NONE;
-static volatile bool sicuro = false, iscritto = false, avviato = false, codice_mostrato = false;
+static volatile bool sicuro = false, iscritto = false, avviato = false;
 static uint16_t maniglia_uscita;
 static uint8_t indirizzo_tipo;
 static const char *volatile stato = "spento";
@@ -140,7 +139,8 @@ static int accesso(uint16_t conn_handle, uint16_t attr_handle, struct ble_gatt_a
     return BLE_ATT_ERR_UNLIKELY;
 }
 
-// Entrata solo cifrata e con abbinamento autenticato (il codice a sei cifre): NimBLE rifiuta da solo le altre scritture.
+// Entrata solo cifrata (abbinamento fatto e ricordato): NimBLE rifiuta da solo le altre scritture.
+// Il contenuto viaggia comunque nelle buste AES-256-GCM con la chiave del Watcher: il telefono e' un ponte cieco.
 static const struct ble_gatt_svc_def servizi[] = {
     {
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
@@ -149,7 +149,7 @@ static const struct ble_gatt_svc_def servizi[] = {
             {
                 .uuid = &uuid_entrata.u,
                 .access_cb = accesso,
-                .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_WRITE_ENC | BLE_GATT_CHR_F_WRITE_AUTHEN,
+                .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_WRITE_ENC,
             },
             {
                 .uuid = &uuid_uscita.u,
@@ -185,7 +185,7 @@ static bool manda_pacchetto(const uint8_t *p, size_t n)
 // Un messaggio fatto di due pezzi contigui (intestazione e busta), a pacchetti grandi quanto la MTU concordata.
 static bool manda_messaggio(const uint8_t *a, size_t na, const uint8_t *b, size_t nb)
 {
-    static uint8_t pacchetto[520];   // un solo scambio alla volta (`scambio` in rete.c)
+    static uint8_t pacchetto[512];   // un solo scambio alla volta (`scambio` in rete.c); 512 = valore massimo per Bluetooth
     const size_t totale = na + nb;
     uint16_t mtu = ble_att_mtu(conn);
     if (mtu < 23) mtu = 23;
@@ -300,11 +300,11 @@ static int evento(struct ble_gap_event *ev, void *arg)
         break;
     case BLE_GAP_EVENT_ENC_CHANGE:
         sicuro = ev->enc_change.status == 0 && ble_gap_conn_find(ev->enc_change.conn_handle, &d) == 0
-                 && d.sec_state.encrypted && d.sec_state.authenticated;
+                 && d.sec_state.encrypted;
         stato = sicuro ? "collegato" : "collegato, non abbinato";
         ESP_LOGI(TAG, "cifratura: esito %d, %s", ev->enc_change.status, sicuro ? "sicura" : "non valida");
-        if (codice_mostrato && avviso_cb) avviso_cb(sicuro ? "Telefono abbinato" : "Abbinamento non riuscito");
-        codice_mostrato = false;
+        // A ogni ricollegamento riuscito niente avvisi: solo se la cifratura fallisce si dice cosa fare.
+        if (!sicuro && avviso_cb) avviso_cb("Abbinamento non riuscito\nDimentica il Watcher nel Bluetooth del telefono e riprova");
         break;
     case BLE_GAP_EVENT_SUBSCRIBE:
         if (ev->subscribe.attr_handle == maniglia_uscita) iscritto = ev->subscribe.cur_notify;
@@ -312,21 +312,8 @@ static int evento(struct ble_gap_event *ev, void *arg)
     case BLE_GAP_EVENT_MTU:
         ESP_LOGI(TAG, "MTU %u", ev->mtu.value);
         break;
-    case BLE_GAP_EVENT_PASSKEY_ACTION:
-        // Il codice compare solo sullo schermo del Watcher: senza vederlo nessuno si abbina.
-        if (ev->passkey.params.action == BLE_SM_IOACT_DISP) {
-            struct ble_sm_io io = { 0 };
-            io.action = BLE_SM_IOACT_DISP;
-            io.passkey = esp_random() % 1000000;
-            char t[64];
-            snprintf(t, sizeof t, "Abbina il telefono\nCodice: %06lu", (unsigned long)io.passkey);
-            codice_mostrato = true;
-            if (avviso_cb) avviso_cb(t);
-            ble_sm_inject_io(ev->passkey.conn_handle, &io);
-        }
-        break;
     case BLE_GAP_EVENT_REPEAT_PAIRING:
-        // Il telefono ha perso l'abbinamento (app reinstallata): si dimentica il vecchio e si rifa' col codice a schermo.
+        // Il telefono ha perso l'abbinamento (app reinstallata): si dimentica il vecchio e si rifa' da solo.
         if (ble_gap_conn_find(ev->repeat_pairing.conn_handle, &d) == 0) ble_store_util_delete_peer(&d.peer_id_addr);
         return BLE_GAP_REPEAT_PAIRING_RETRY;
     default:
@@ -407,10 +394,11 @@ void telefono_avvia(void (*avviso)(const char *testo))
     ble_hs_cfg.reset_cb = azzerato;
     ble_hs_cfg.sync_cb = sincronizzato;
     ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
-    // Abbinamento sicuro (LE Secure Connections) col codice a sei cifre mostrato a schermo, ricordato nella memoria NVS.
-    ble_hs_cfg.sm_io_cap = BLE_SM_IO_CAP_DISP_ONLY;
+    // Abbinamento senza codice (LE Secure Connections, "Just Works"), fatto una volta e ricordato nella memoria NVS:
+    // scelta del 12/12/2026: il telefono si sblocca con l'impronta e le buste restano cifrate con la chiave del Watcher.
+    ble_hs_cfg.sm_io_cap = BLE_SM_IO_CAP_NO_IO;
     ble_hs_cfg.sm_bonding = 1;
-    ble_hs_cfg.sm_mitm = 1;
+    ble_hs_cfg.sm_mitm = 0;
     ble_hs_cfg.sm_sc = 1;
     ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;

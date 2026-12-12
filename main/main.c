@@ -2881,7 +2881,7 @@ static void processore_avvia(void)
 #define TELEFONO_DOPO_MS 6000
 static bool telefono_tentato = false;
 
-// Il codice di abbinamento (sei cifre) sullo schermo, e lo schermo si accende: senza vederlo nessuno si abbina. Lo chiama il
+// L'avviso del Bluetooth (abbinamento non riuscito: cosa fare) sullo schermo, e lo schermo si accende. Lo chiama il
 // compito del Bluetooth, mai quello di LVGL: il blocco di LVGL si prende qui.
 static void mostra_codice(const char *testo)
 {

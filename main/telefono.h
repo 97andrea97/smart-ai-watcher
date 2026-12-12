@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 // Avvia il Bluetooth se c'e' abbastanza memoria interna; altrimenti resta spento e lo segnala al PC (telemetria). `avviso`
-// mostra a schermo il codice di abbinamento (sei cifre) quando il telefono si abbina la prima volta.
+// mostra a schermo cosa fare se l'abbinamento (senza codice, fatto una volta sola) non riesce.
 void telefono_avvia(void (*avviso)(const char *testo));
 // true se il telefono e' collegato, abbinato, cifrato e in ascolto: le buste possono passare di li'.
 bool telefono_pronto(void);
