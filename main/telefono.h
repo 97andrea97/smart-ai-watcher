@@ -15,6 +15,8 @@ void telefono_avvia(void (*avviso)(const char *testo));
 bool telefono_pronto(void);
 // Stato in poche parole per lo schermo ("collegato", "in attesa del telefono", "spento: memoria"...).
 const char *telefono_stato(void);
+// Se il telefono e' collegato ma non pronto, cosa manca in parole; NULL altrimenti.
+const char *telefono_mancante(void);
 
 // Esiti di telefono_manda oltre allo stato HTTP che il telefono ha avuto dal ponte (200, 204, 401, 503...).
 #define TELEFONO_NON_PRONTO      (-1)   // non collegato: niente e' partito, si usa la wifi

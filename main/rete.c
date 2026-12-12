@@ -918,6 +918,7 @@ const char *ponte_esito_testo(ponte_esito_t e)
                 if (ultimo_telefono == TELEFONO_NON_CONSEGNATO) return "Il telefono non risponde: riapri smart-ai telefono";
                 if (ultimo_telefono == TELEFONO_SENZA_INTERNET) return "Il telefono non raggiunge internet (wifi spenta)";
                 if (ultimo_telefono == TEL_MEMORIA) return "Watcher senza memoria libera: riprova";
+                if (telefono_mancante()) return telefono_mancante();
                 return "Telefono non collegato (wifi spenta)";
             }
             if (n_reti == 0) return "Nessuna rete wifi salvata: aggiungila dall'app col cavo";

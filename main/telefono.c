@@ -76,6 +76,13 @@ static void avvia_annuncio(void);
 
 bool telefono_pronto(void) { return avviato && conn != BLE_HS_CONN_HANDLE_NONE && sicuro && iscritto; }
 const char *telefono_stato(void) { return stato; }
+// Cosa manca quando il telefono e' collegato ma non pronto: senza, l'errore diceva "non collegato" anche col telefono li'.
+const char *telefono_mancante(void) {
+    if (!avviato || conn == BLE_HS_CONN_HANDLE_NONE) return NULL;
+    if (!sicuro) return "Telefono collegato ma non abbinato: sul telefono tocca Abbina";
+    if (!iscritto) return "Telefono collegato ma app ferma: riapri smart-ai telefono";
+    return NULL;
+}
 
 // ---- arrivo dal telefono -------------------------------------------------------------------------
 
