@@ -2431,6 +2431,7 @@ static bool risposta_incompleta(const char *risposta)
 // riduce a 16 kHz e la tiene nella PSRAM fino al riavvio. Solo in Volume e senza voce silenziata.
 #define CONFERME_MAX 8
 #define CONFERMA_MAX_CAMPIONI ((size_t)3 * VOCE_PC_HZ)
+#define CONFERMA_ATTESA_MS 800   // dalla risposta del PC all'ultimo pezzo (circa 0,3 s dopo il rilascio): circa un secondo in tutto
 static int16_t *conferma_pcm[CONFERME_MAX];
 static size_t conferma_n[CONFERME_MAX];
 static volatile int conferma_da_dire = -1;
@@ -2480,10 +2481,16 @@ static bool continua_conferma(void) { return !tasto_giu && !ferma_ascolto; }
 static void di_conferma(int i)
 {
     if (i < 0 || i >= CONFERME_MAX) return;
+    const TickType_t t0 = xTaskGetTickCount();
     if (!conferma_pcm[i]) {
         const bool ok = scarica_conferma(i);
         ponte_chiudi();   // la connessione sicura non serve mentre suona
         if (!ok) return;
+    }
+    // Una pausa prima di parlare (13/12/2026): suonata appena il PC risponde arrivava troppo presto. Il tasto o Chiudi la fermano.
+    while (xTaskGetTickCount() - t0 < pdMS_TO_TICKS(CONFERMA_ATTESA_MS)) {
+        if (!continua_conferma()) return;
+        vTaskDelay(pdMS_TO_TICKS(50));
     }
     if (!voce_riproduci(conferma_pcm[i], conferma_n[i], continua_conferma)) ESP_LOGW(TAG, "conferma non suonata: %s", voce_errore());
 }
