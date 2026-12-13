@@ -2424,6 +2424,68 @@ static bool risposta_incompleta(const char *risposta)
     return si;
 }
 
+// Conferma a voce (13/12/2026, come l'orologio): appena il PC riceve, una frase breve ("ok, ci penso"). Il PC dice quale con
+// `ca` nella risposta dell'ultimo pezzo; il Watcher la scarica una volta (voce_conferma, ADPCM a 24 kHz in un pezzo solo), la
+// riduce a 16 kHz e la tiene nella PSRAM fino al riavvio. Solo in Volume e senza voce silenziata.
+#define CONFERME_MAX 8
+#define CONFERMA_MAX_CAMPIONI ((size_t)3 * VOCE_PC_HZ)
+static int16_t *conferma_pcm[CONFERME_MAX];
+static size_t conferma_n[CONFERME_MAX];
+static volatile int conferma_da_dire = -1;
+
+static bool scarica_conferma(int i)
+{
+    char *buf = (char *)heap_caps_malloc(RISPOSTA_AUDIO_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) return false;
+    char json[64];
+    snprintf(json, sizeof json, "{\"t\":\"voce_conferma\",\"i\":%d,\"cod\":\"ima\"}", i);
+    ponte_esito_t e = ponte_scambia(json, buf, RISPOSTA_AUDIO_CAP);
+    segna_pc(e);
+    bool ok = false;
+    cJSON *r = e == PONTE_OK ? cJSON_Parse(buf) : NULL;
+    cJSON *hz = r ? cJSON_GetObjectItemCaseSensitive(r, "hz") : NULL;
+    cJSON *cod = r ? cJSON_GetObjectItemCaseSensitive(r, "cod") : NULL;
+    cJSON *p = r ? cJSON_GetObjectItemCaseSensitive(r, "pcm") : NULL;
+    cJSON *nn = r ? cJSON_GetObjectItemCaseSensitive(r, "n") : NULL;
+    if (r && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "ok")) && cJSON_IsNumber(hz) && hz->valueint == VOCE_PC_HZ
+        && cJSON_IsString(cod) && strcmp(cod->valuestring, "ima") == 0 && cJSON_IsString(p) && cJSON_IsNumber(nn)
+        && nn->valuedouble >= 1 && nn->valuedouble <= (double)CONFERMA_MAX_CAMPIONI) {
+        const size_t n = (size_t)nn->valuedouble;
+        uint8_t *adpcm = (uint8_t *)heap_caps_malloc(VOCE_ADPCM_BYTE(n), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        int16_t *pc24 = (int16_t *)heap_caps_malloc(n * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        int16_t *pcm = (int16_t *)heap_caps_malloc((n * 2 / 3 + 2) * 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        size_t letti = 0;
+        if (adpcm && pc24 && pcm
+            && mbedtls_base64_decode(adpcm, VOCE_ADPCM_BYTE(n), &letti, (const unsigned char *)p->valuestring, strlen(p->valuestring)) == 0
+            && voce_adpcm_decodifica(adpcm, letti, n, pc24)) {
+            conferma_n[i] = voce_riduci(pc24, n, pcm);
+            conferma_pcm[i] = pcm;
+            pcm = NULL;
+            ok = true;
+        }
+        free(adpcm);
+        free(pc24);
+        free(pcm);
+    }
+    if (!ok) ESP_LOGW(TAG, "conferma %d non scaricata", i);
+    cJSON_Delete(r);
+    free(buf);
+    return ok;
+}
+
+static bool continua_conferma(void) { return !tasto_giu && !ferma_ascolto; }
+
+static void di_conferma(int i)
+{
+    if (i < 0 || i >= CONFERME_MAX) return;
+    if (!conferma_pcm[i]) {
+        const bool ok = scarica_conferma(i);
+        ponte_chiudi();   // la connessione sicura non serve mentre suona
+        if (!ok) return;
+    }
+    if (!voce_riproduci(conferma_pcm[i], conferma_n[i], continua_conferma)) ESP_LOGW(TAG, "conferma non suonata: %s", voce_errore());
+}
+
 // Manda la registrazione del posto (gia' cominciata da `orecchio`): i pezzi mentre registra, il resto al rilascio. Torna true
 // se c'e' un messaggio di cui seguire la risposta. Il posto si libera sempre prima di tornare. Come l'orologio (main.c,
 // registra_e_manda), con l'audio a 16 kHz e un clic (meno di VOCE_MIN_MS) buttato senza dire niente.
@@ -2554,6 +2616,8 @@ static bool registra_e_manda(char *risposta)
     }
     snprintf(id_voce, sizeof id_voce, "%s", id->valuestring);
     riprova_voce = riprova_da(r);
+    cJSON *ca = cJSON_GetObjectItemCaseSensitive(r, "ca");
+    if (cJSON_IsNumber(ca) && modalita == MODALITA_VOLUME && !voce_silenziata) conferma_da_dire = ca->valueint;
     cJSON_Delete(r);
     voce_dal = adesso_ms();
     errori_voce = 0;
@@ -2584,6 +2648,18 @@ static void parla(void *arg)
             if (!tasto_giu && xSemaphoreTake(codec_libero, 0) == pdTRUE) {
                 voce_occupata = audio_in_uso = true;
                 if (!voce_tono(continua_tono)) ESP_LOGW(TAG, "bip del volume non suonato: %s", voce_errore());
+                audio_in_uso = false;
+                xSemaphoreGive(codec_libero);
+            }
+            continue;
+        }
+        // Conferma a voce appena il PC ha ricevuto: subito, prima di chiedere lo stato; mai con la rotella giu' o un messaggio nuovo.
+        if (conferma_da_dire >= 0) {
+            const int i = conferma_da_dire;
+            conferma_da_dire = -1;
+            if (!posto.pieno && !tasto_giu && xSemaphoreTake(codec_libero, 0) == pdTRUE) {
+                voce_occupata = audio_in_uso = true;
+                di_conferma(i);
                 audio_in_uso = false;
                 xSemaphoreGive(codec_libero);
             }
