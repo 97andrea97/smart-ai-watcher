@@ -613,9 +613,9 @@ static void disegna_impostazioni(lv_obj_t *schermo)
     tasto_motore = tasto_impostazione(testo, tocco_motore, &tasto_motore_testo);
     lv_obj_add_flag(tasto_motore, LV_OBJ_FLAG_HIDDEN);
     // Modello ed effort (08/12/2026): subito sotto, nascosti finche' il PC non manda gli elenchi (scrivi_motore_bloccato).
-    tasto_modello = tasto_impostazione("Modello: dal PC", tocco_modello, &tasto_modello_testo);
+    tasto_modello = tasto_impostazione("Modello: automatico", tocco_modello, &tasto_modello_testo);
     lv_obj_add_flag(tasto_modello, LV_OBJ_FLAG_HIDDEN);
-    tasto_effort = tasto_impostazione("Effort: dal PC", tocco_effort, &tasto_effort_testo);
+    tasto_effort = tasto_impostazione("Effort: automatico", tocco_effort, &tasto_effort_testo);
     lv_obj_add_flag(tasto_effort, LV_OBJ_FLAG_HIDDEN);
     snprintf(testo, sizeof testo, "Suono: %s", nome_modalita(modalita));
     tasto_impostazione(testo, tocco_modalita, &tasto_modalita_testo);
@@ -729,11 +729,11 @@ static void scrivi_motore_bloccato(void)
     const int v = modello_effettivo(m), ef = effort_effettivo();
     if (tasto_modello) {
         visibile(tasto_modello, punto && punto->nmv[m] > 0);
-        lv_label_set_text_fmt(tasto_modello_testo, "Modello: %s", v >= 0 ? punto->mv[m][v] : "dal PC");
+        lv_label_set_text_fmt(tasto_modello_testo, "Modello: %s", v >= 0 ? punto->mv[m][v] : "automatico");   // 13/12/2026: lo sceglie l'assistente per il compito (era "dal PC")
     }
     if (tasto_effort) {
         visibile(tasto_effort, m == MOTORE_CLAUDE && punto && punto->nef > 0);
-        lv_label_set_text_fmt(tasto_effort_testo, "Effort: %s", ef >= 0 ? punto->ef[ef] : "dal PC");
+        lv_label_set_text_fmt(tasto_effort_testo, "Effort: %s", ef >= 0 ? punto->ef[ef] : "automatico");   // 13/12/2026: lo sceglie l'assistente per il compito (era "dal PC")
     }
 }
 static char scelta_inviata[33];                       // la domanda a cui si e' appena risposto: finche' c'e' nel messaggio i suoi tasti restano spenti (col blocco di LVGL)
@@ -862,7 +862,7 @@ static void tocco_motore(lv_event_t *e)
     scrivi_motore_bloccato();
 }
 
-// Modello ed effort (08/12/2026, come l'orologio): un tocco passa al prossimo dell'elenco del PC; dopo l'ultimo torna "dal PC".
+// Modello ed effort (08/12/2026, come l'orologio): un tocco passa al prossimo dell'elenco del PC; dopo l'ultimo torna "automatico".
 static void tocco_modello(lv_event_t *e)
 {
     (void)e;
@@ -1340,7 +1340,7 @@ static void punto_visto_controlla(uint32_t t)
 // Watcher risponde {"ok":false,"motivo":"non_ancora"}. Il firmware lo prende in silenzio (niente fascia, niente telemetria)
 // e da li' chiede le richieste solo ogni APPROVAZIONI_NON_ANCORA_MS: quando il PC le accettera', bastera' quel giro.
 #define RICHIESTE_MAX 3                       // OROLOGIO_RICHIESTE_MAX del PC: le altre restano sul telefono
-#define RICHIESTE_SPENTO_OGNI_MS 30000        // In ascolto, a schermo spento (come l'orologio)
+#define RICHIESTE_SPENTO_OGNI_MS (15u * 60u * 1000u)   // In ascolto, a schermo spento: ogni 15 minuti (13/12/2026, come l'orologio)
 #define CONFERMA_MS   5000
 #define APPROVATORE_OGNI_MS (10 * 60 * 1000)  // la vita di una richiesta di diventare approvatore sul PC (come l'orologio)
 // Assoluto e cautela nostra: un PC che risponde "non_ancora" cambia solo con un aggiornamento del PC; mezz'ora basta per
@@ -2985,7 +2985,7 @@ static void veglia(void *arg)
         } else if (in_linea && !schermo_acceso && consumo == CONSUMO_IN_ASCOLTO && t - richieste_chieste_ms >= RICHIESTE_SPENTO_OGNI_MS
                    && approvazioni_ora(t)) {
             // In ascolto: a schermo spento solo le richieste di approvazione, senza il punto. Una richiesta nuova accende la
-            // luce e lo schermo (richieste_ricevi). Il giro e' di 2 s: l'intervallo vero e' fra 30 e 32 s.
+            // luce e lo schermo (richieste_ricevi). Ogni 15 minuti, con 2 s di giro in piu'.
             if (spedisci_come("{\"t\":\"richieste\"}", true)) richieste_chieste_ms = t;
         }
         punto_visto_controlla(t);
