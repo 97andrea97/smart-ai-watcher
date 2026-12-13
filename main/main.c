@@ -119,9 +119,9 @@ static volatile bool in_impostazioni = false;
 static lv_obj_t *assistente = NULL, *impostazioni = NULL, *tasto_ingranaggio = NULL, *griglia = NULL;
 static lv_obj_t *tasto_silenzio = NULL, *icona_silenzio = NULL;   // il tasto veloce della voce (03/12/2026), piu' sotto
 static lv_obj_t *tasto_modalita_testo = NULL, *tasto_consumo_testo = NULL, *tasto_volume_testo = NULL;
-// Pannello della risposta: l'ultima risposta (testo_voce) con in cima la riga dei suoi tempi, scorrevole, con Chiudi. Sta
-// sopra la schermata dell'assistente, come sull'orologio.
-static lv_obj_t *pannello_voce = NULL, *testo_voce = NULL, *etichetta_tempi = NULL;
+// Pannello della risposta: l'ultima risposta (testo_voce), scorrevole, con Chiudi. Sta sopra la schermata dell'assistente,
+// come sull'orologio. Niente tempi ne' modello sullo schermo (13/12/2026): vanno al PC e nel registro.
+static lv_obj_t *pannello_voce = NULL, *testo_voce = NULL;
 static size_t schermo_base = 0;     // lunghezza della risposta, prima delle righe sulla voce
 static volatile bool punto_da_chiedere = false;
 static volatile bool leggendo = false;
@@ -1656,9 +1656,6 @@ static void disegna_pannello(lv_obj_t *schermo)
     lv_obj_set_style_pad_bottom(pannello_voce, 12, 0);
     lv_obj_add_flag(pannello_voce, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scroll_dir(pannello_voce, LV_DIR_VER);
-    etichetta_tempi = scritta_punto(pannello_voce, &lv_font_montserrat_14, COLORE_STATO);   // in cima, senza scorrere
-    lv_label_set_text(etichetta_tempi, "");
-    lv_obj_add_flag(etichetta_tempi, LV_OBJ_FLAG_HIDDEN);
     testo_voce = scritta_punto(pannello_voce, &lv_font_montserrat_18, COLORE_TESTO);
     lv_label_set_text(testo_voce, "");
     crea_tasti_voce(pannello_voce, QUALE_RISPOSTA);   // Ripeti acceso se la risposta ha la voce
@@ -2093,7 +2090,6 @@ static void orecchio(void *arg)
 #define RIPROVA_MAX_MS 30000
 #define ATTESA_VOCE_MAX_MS (35 * 60 * 1000)
 #define ERRORI_STATO_MAX 3
-#define DECIMI(ms) (unsigned)((ms) / 1000), (unsigned)(((ms) % 1000) / 100)
 static char id_voce[40];
 static uint32_t riprova_voce = RIPROVA_MIN_MS, voce_dal = 0;
 static int errori_voce = 0;
@@ -2126,29 +2122,6 @@ static void tempi_telemetria(int esito)
         .telefono = ora.telefono - rete_inizio_giro.telefono,
     };
     telemetria_tempi(&t);
-}
-
-// La strada del giro (12/12/2026): telefono via Bluetooth, wifi, o tutte e due se a meta' giro il telefono non ha
-// consegnato e si e' ripiegato sulla wifi.
-static const char *strada_giro(void)
-{
-    rete_statistiche_t ora;
-    rete_statistiche(&ora);
-    const bool tel = ora.telefono != rete_inizio_giro.telefono, wifi = ora.richieste != rete_inizio_giro.richieste;
-    return tel && wifi ? "telefono e wifi" : tel ? "telefono" : wifi ? "wifi" : "";
-}
-
-// La riga dei tempi in cima al pannello, "telefono: invio 3,2 s, risposta dopo 9,8 s, scarico 4,1 s" (come l'orologio).
-static void mostra_tempi(bool con_scarico)
-{
-    char riga[128];
-    const char *s = strada_giro();
-    int n = snprintf(riga, sizeof riga, "%s%sinvio %u,%u s, risposta dopo %u,%u s", s, *s ? ": " : "", DECIMI(ms_invio), DECIMI(ms_attesa));
-    if (con_scarico && n > 0 && (size_t)n < sizeof riga) snprintf(riga + n, sizeof riga - (size_t)n, ", scarico %u,%u s", DECIMI(ms_scarico));
-    lvgl_port_lock(0);
-    lv_label_set_text(etichetta_tempi, riga);
-    lv_obj_clear_flag(etichetta_tempi, LV_OBJ_FLAG_HIDDEN);
-    lvgl_port_unlock();
 }
 
 static uint32_t riprova_da(cJSON *r)
@@ -2296,7 +2269,8 @@ static void riga_fermata(char *dst, size_t cap)
     snprintf(dst, cap, "voce interrotta: %s (letture rotella fallite %lu)", motivo_fermata, (unsigned long)letture_rotella_fallite);
 }
 
-// Ascolta la risposta di id_voce e lascia una riga sotto il testo in ogni caso (anche quando va bene). Ogni lettura riparte
+// Ascolta la risposta di id_voce; sotto il testo resta solo un errore (13/12/2026: suonata, interrotta e tempi vanno al PC e
+// nel registro). Ogni lettura riparte
 // dal testo della risposta (schermo_base): le righe sulla voce non si accumulano.
 static void ascolta(bool a_richiesta)
 {
@@ -2304,17 +2278,13 @@ static void ascolta(bool a_richiesta)
     const size_t base = schermo_base < cap ? schermo_base : strlen(schermo_voce);
     ferma_ascolto = false;
     schermo_voce[base] = 0;
-    snprintf(schermo_voce + base, cap - base, "\n\n(voce in arrivo...)");
-    mostra_voce(schermo_voce, false);
     unsigned secondi = 0;
     const char *esito = ascolta_risposta(id_voce, &secondi);
+    (void)secondi;
     char perche[96];
     riga_fermata(perche, sizeof perche);
     if (esito) snprintf(schermo_voce + base, cap - base, "\n\n(%.150s)", esito);
-    else if (ascolto_fermato) snprintf(schermo_voce + base, cap - base, "\n\n(%s)", perche);
-    else snprintf(schermo_voce + base, cap - base, "\n\n(voce suonata, %u s)", secondi);
     mostra_voce(schermo_voce, false);
-    mostra_tempi(true);
     fascia(esito ? "Voce non suonata: il motivo e' sotto la risposta" : "");
     if (esito) telemetria_errore("audio", esito);
     else if (ascolto_fermato) telemetria_errore("audio", perche);
@@ -2409,12 +2379,9 @@ static bool chiedi_stato_voce(char *risposta)
     int n_file = cJSON_IsArray(f) ? cJSON_GetArraySize(f) : 0;
     char riga_file[64] = "";
     if (n_file > 0) snprintf(riga_file, sizeof riga_file, "\n\n%d file nello Scambio: aprili dal telefono", n_file);
-    // Info della risposta (02/12/2026 sera, come l'orologio e le Info dell'app): chi ha risposto e a che velocita'.
-    cJSON *inf = cJSON_GetObjectItemCaseSensitive(r, "info");
-    const bool con_info = cJSON_IsString(inf) && inf->valuestring[0];
-    snprintf(schermo_voce, RISPOSTA_VOCE_CAP + 64, "%s%s%s%s%s%s%s",
+    snprintf(schermo_voce, RISPOSTA_VOCE_CAP + 64, "%s%s%s%s%s",
              cJSON_IsString(t) ? "Tu: " : "", cJSON_IsString(t) ? t->valuestring : "", cJSON_IsString(t) ? "\n\n" : "",
-             con_risposta ? ri->valuestring : nota, riga_file, con_info ? "\n\n" : "", con_info ? inf->valuestring : "");
+             con_risposta ? ri->valuestring : nota, riga_file);
     schermo_base = strlen(schermo_voce);
     // La voce c'e' se il PC l'ha preparata (`audio`; `parla` per un PC di prima). Chi decide se leggerla e' la modalita' del
     // Watcher (come l'orologio): Volume la legge da sola; Luce e Silenzioso col tasto Ripeti.
@@ -2422,7 +2389,6 @@ static bool chiedi_stato_voce(char *risposta)
         && (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "audio")) || cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(r, "parla")));
     const int modo = modalita;
     const bool parla = con_voce && modo == MODALITA_VOLUME && !voce_silenziata;   // voce silenziata dal tasto (03/12/2026): non si legge da sola
-    if (fine && con_risposta && !con_voce && !voce_silenziata) snprintf(schermo_voce + schermo_base, RISPOSTA_VOCE_CAP + 64 - schermo_base, "\n\n(senza voce: la voce non e' pronta sul PC)");
     if (fine) {
         ascoltabile = con_voce;
         lvgl_port_lock(0);
@@ -2432,7 +2398,6 @@ static bool chiedi_stato_voce(char *risposta)
     mostra_voce(schermo_voce, fine);
     if (fine) {
         fascia("");   // la risposta e' arrivata: la fascia non ripete piu' "al lavoro..."
-        mostra_tempi(false);
         if (!parla) tempi_telemetria(con_risposta ? TELEMETRIA_SENZA_VOCE : TELEMETRIA_SENZA_RISPOSTA);
         if (con_risposta) luce_accendi(LUCE_RISPOSTA);   // in Luce e in Volume (in Silenzioso luce_accendi non fa niente)
         punto_da_chiedere = true;   // la schermata dell'assistente cambia dopo ogni risposta
@@ -2592,9 +2557,7 @@ static bool registra_e_manda(char *risposta)
     cJSON_Delete(r);
     voce_dal = adesso_ms();
     errori_voce = 0;
-    char inviato[64];
-    snprintf(inviato, sizeof inviato, "Inviato in %u,%u s. Trascrivo...", DECIMI(ms_invio));
-    fascia(inviato);
+    fascia("Inviato, ci penso...");   // senza i secondi (13/12/2026): i tempi vanno al PC
     return true;
 }
 
