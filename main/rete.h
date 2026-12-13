@@ -87,6 +87,10 @@ bool rete_dorme(void);
 bool rete_attiva(void);
 void rete_imposta_attiva(bool si);
 bool rete_forza(bool si);
+// Da bloccato la wifi e' consentita anche se spenta dalle Impostazioni (la frase di sblocco passa dal PC): main.c la chiama con
+// false allo sblocco e con true quando si riblocca. rete_consentita: la radio puo' stare accesa (scelta, aggiornamento, sblocco...).
+void rete_per_sblocco(bool si);
+bool rete_consentita(void);
 // Da chiamare spesso (main.c, veglia): fa partire la scansione diradata quando la sua attesa e' finita.
 // Dopo un giro senza collegamento (hotspot spento) la scansione dopo aspetta 1, 2, 3, poi 5 s: prima ripartiva subito,
 // con la radio sempre accesa. Un messaggio da mandare la fa partire subito.

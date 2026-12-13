@@ -309,6 +309,7 @@ static void mostra_voce(const char *testo, bool apri)
 static void sblocco_riuscito(void)
 {
     sbloccato = true;
+    rete_per_sblocco(false);   // da qui la wifi torna alla scelta delle Impostazioni
     punto_da_chiedere = true;
     lvgl_port_lock(0);
     aggiorna_bloccato();
@@ -1848,6 +1849,7 @@ static void leggi_scade(const cJSON *r)
 static void bloccato_ora(void)
 {
     sbloccato = false;
+    rete_per_sblocco(true);   // la frase di sblocco deve poter arrivare al PC anche con la wifi spenta
     scade_s = 0;
     lvgl_port_lock(0);
     lv_label_set_text(l_fascia, TESTO_BLOCCATO);
@@ -2997,7 +2999,7 @@ static void veglia(void *arg)
             telefono_tentato = true;
             if (xTaskCreate(avvia_telefono, "bt_avvio", 6144, NULL, 4, NULL) != pdPASS) errore("telefono", "Bluetooth: compito non creato");
         }
-        if ((telefono_pronto() || !rete_attiva()) && memoria_abbinato() && !scarico_in_corso && !wifi_schermo_aperto()
+        if ((telefono_pronto() || !rete_consentita()) && memoria_abbinato() && !scarico_in_corso && !wifi_schermo_aperto()
             && !aggiorna_in_prova()) {
             rete_dormi();
         } else if (consumo == CONSUMO_RISPARMIO && !acceso && !voce_in_giro && !scarico_in_corso

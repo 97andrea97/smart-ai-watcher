@@ -194,7 +194,10 @@ static bool in_prova(void)
 }
 // Un Watcher non ancora abbinato tiene la wifi: l'abbinamento passa dal PC, e senza abbinamento il telefono non serve.
 // `pausa` e' dichiarata sopra (schermata Wifi).
-static bool consentita(void) { return attiva || forzata || pausa || in_prova() || !memoria_abbinato(); }
+// Bloccato (13/12/2026): la frase di sblocco passa dal PC e le Impostazioni (dove si accende la wifi) si vedono solo da
+// sbloccato, quindi da bloccato la wifi serve sempre. Vero all'avvio (il Watcher parte bloccato), main.c lo spegne allo sblocco.
+static volatile bool per_sblocco = true;
+static bool consentita(void) { return attiva || forzata || pausa || per_sblocco || in_prova() || !memoria_abbinato(); }
 static SemaphoreHandle_t interruttore = NULL;
 static volatile uint32_t ultimo_scambio_ms = 0;  // fine dell'ultimo scambio col ponte
 // Collegamento diretto (02/12/2026, come l'orologio): all'accensione e a ogni
@@ -475,6 +478,12 @@ void rete_imposta_attiva(bool si)
 }
 // Per la durata di un aggiornamento (main.c, aggiorna_da): la wifi parte anche se spenta dalle Impostazioni e non si ferma da
 // sola finche' non si rilascia. Chi la chiede con true deve richiamarla con false anche quando l'aggiornamento fallisce.
+void rete_per_sblocco(bool si)
+{
+    per_sblocco = si;
+    if (si) rete_sveglia();
+}
+bool rete_consentita(void) { return consentita(); }
 bool rete_forza(bool si)
 {
     forzata = si;
