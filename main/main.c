@@ -3047,9 +3047,11 @@ void app_main(void)
     velocita = memoria_velocita();
     livello_volume = memoria_volume();   // prima di disegnare e di suonare; un aggiornamento non lo cambia (02/12/2026)
     voce_volume = VOLUME_LIVELLI[livello_volume];
-    for (int m = 0; m < MOTORE_N; m++) modello_scelto[m] = (int8_t)memoria_modello(m);
-    effort_scelto = (int8_t)memoria_effort();
-    motore_scelto = memoria_motore();   // prima di disegnare: il tasto Claude | Locale mostra quello salvato
+    // Motore, modello ed effort non si riprendono dalla memoria (13/12/2026): all'accensione risponde sempre Claude, con modello
+    // ed effort del PC (Opus, effort medio). Una scelta dal menu vale fino al prossimo riavvio.
+    for (int m = 0; m < MOTORE_N; m++) modello_scelto[m] = -1;
+    effort_scelto = -1;
+    motore_scelto = MOTORE_CLAUDE;
     telemetria_avvia();
     richieste = xQueueCreate(4, sizeof(richiesta_t));
     codec_libero = xSemaphoreCreateMutex();
